@@ -1,0 +1,19 @@
+package dev.needle.api.model;
+
+import java.time.Duration;
+import java.util.List;
+
+/** Per-query record of what each pipeline stage did; makes relevance debuggable. */
+public record Trace(List<Stage> stages) {
+
+    public Trace {
+        stages = List.copyOf(stages);
+    }
+
+    public Duration total() {
+        return stages.stream().map(Stage::elapsed).reduce(Duration.ZERO, Duration::plus);
+    }
+
+    /** @param name stage name, e.g. {@code lexical}, {@code semantic}, {@code fusion}, {@code rerank} */
+    public record Stage(String name, Duration elapsed, int resultCount) {}
+}

@@ -1,0 +1,182 @@
+package dev.needle.core;
+
+import dev.needle.api.model.Chunk;
+import dev.needle.api.model.Document;
+import dev.needle.api.model.Hit;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.model.SearchResult;
+import dev.needle.api.model.Trace;
+import dev.needle.api.spi.Chunker;
+import dev.needle.api.spi.Embedder;
+import dev.needle.api.spi.Fuser;
+import dev.needle.api.spi.Reranker;
+import dev.needle.core.chunk.RecursiveChunker;
+import dev.needle.core.fusion.ReciprocalRankFusion;
+import dev.needle.core.index.LuceneIndex;
+import java.io.Closeable;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Entry point: ingest documents and run hybrid search.
+ *
+ * <pre>{@code
+ * try (Needle needle = Needle.builder().indexDir(Path.of(".needle")).embedder(embedder).build()) {
+ *     needle.index(new Document("a", "Lucene is a search library"));
+ *     SearchResult r = needle.search("search library");
+ * }
+ * }</pre>
+ */
+public final class Needle implements Closeable {
+
+    private static final int EMBED_BATCH = 64;
+
+    private final LuceneIndex index;
+    private final Chunker chunker;
+    private final Embedder embedder;
+    private final Fuser fuser;
+    private final Reranker reranker;
+
+    private Needle(Builder b) {
+        this.embedder = b.embedder;
+        this.chunker = b.chunker;
+        this.fuser = b.fuser;
+        this.reranker = b.reranker;
+        this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions());
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    public void index(Document document) {
+        indexAll(List.of(document));
+    }
+
+    /** Chunks, embeds and (re)indexes documents, then commits. Safe to repeat for the same ids. */
+    public void indexAll(Collection<Document> documents) {
+        for (Document doc : documents) {
+            List<Chunk> chunks = chunker.chunk(doc);
+            index.replaceDocument(doc.id(), chunks, embed(chunks));
+        }
+        index.commit();
+    }
+
+    public void delete(String documentId) {
+        index.deleteDocument(documentId);
+        index.commit();
+    }
+
+    public long chunkCount() {
+        return index.chunkCount();
+    }
+
+    public SearchResult search(String query) {
+        return search(SearchRequest.of(query));
+    }
+
+    public SearchResult search(SearchRequest request) {
+        SearchMode mode = request.mode();
+        if (mode == SearchMode.SEMANTIC && embedder == null) {
+            throw new IllegalStateException("SEMANTIC search requires an Embedder");
+        }
+        if (mode == SearchMode.HYBRID && embedder == null) {
+            mode = SearchMode.LEXICAL;
+        }
+
+        // Over-fetch so fusion and reranking have candidates beyond the final page.
+        int pool = Math.max(request.topK() * 5, 50);
+        List<Trace.Stage> stages = new ArrayList<>();
+        Map<String, List<Hit>> lists = new LinkedHashMap<>();
+
+        if (mode != SearchMode.SEMANTIC) {
+            long t = System.nanoTime();
+            List<Hit> hits = index.searchLexical(request.query(), pool, request.filters());
+            lists.put("lexical", hits);
+            stages.add(stage("lexical", t, hits.size()));
+        }
+        if (mode != SearchMode.LEXICAL) {
+            long t = System.nanoTime();
+            List<Hit> hits = index.searchVector(embedder.embedQuery(request.query()), pool, request.filters());
+            lists.put("semantic", hits);
+            stages.add(stage("semantic", t, hits.size()));
+        }
+
+        long t = System.nanoTime();
+        List<Hit> candidates = fuser.fuse(lists, pool);
+        stages.add(stage("fusion", t, candidates.size()));
+
+        t = System.nanoTime();
+        List<Hit> ranked = reranker.rerank(request.query(), candidates, request.topK());
+        stages.add(stage("rerank", t, ranked.size()));
+
+        return new SearchResult(ranked, new Trace(stages));
+    }
+
+    private List<float[]> embed(List<Chunk> chunks) {
+        if (embedder == null) {
+            return null;
+        }
+        List<float[]> vectors = new ArrayList<>(chunks.size());
+        for (int i = 0; i < chunks.size(); i += EMBED_BATCH) {
+            List<String> batch =
+                    chunks.subList(i, Math.min(chunks.size(), i + EMBED_BATCH)).stream().map(Chunk::text).toList();
+            vectors.addAll(embedder.embedDocuments(batch));
+        }
+        return vectors;
+    }
+
+    private static Trace.Stage stage(String name, long startNanos, int count) {
+        return new Trace.Stage(name, Duration.ofNanos(System.nanoTime() - startNanos), count);
+    }
+
+    @Override
+    public void close() {
+        index.close();
+    }
+
+    public static final class Builder {
+        private Path indexDir;
+        private Embedder embedder;
+        private Chunker chunker = new RecursiveChunker();
+        private Fuser fuser = new ReciprocalRankFusion();
+        private Reranker reranker = Reranker.noop();
+
+        /** Where to persist the index; omit for an in-memory index. */
+        public Builder indexDir(Path dir) {
+            this.indexDir = dir;
+            return this;
+        }
+
+        /** Enables semantic search. Omit for BM25-only. */
+        public Builder embedder(Embedder embedder) {
+            this.embedder = embedder;
+            return this;
+        }
+
+        public Builder chunker(Chunker chunker) {
+            this.chunker = chunker;
+            return this;
+        }
+
+        public Builder fuser(Fuser fuser) {
+            this.fuser = fuser;
+            return this;
+        }
+
+        public Builder reranker(Reranker reranker) {
+            this.reranker = reranker;
+            return this;
+        }
+
+        public Needle build() {
+            return new Needle(this);
+        }
+    }
+}

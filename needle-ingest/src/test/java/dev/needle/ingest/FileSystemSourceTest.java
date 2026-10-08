@@ -1,0 +1,54 @@
+package dev.needle.ingest;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import dev.needle.api.model.Document;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class FileSystemSourceTest {
+
+    @Test
+    void readsTextFilesRecursivelyWithRelativeIds(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("a.md"), "# A");
+        Files.createDirectories(root.resolve("sub"));
+        Files.writeString(root.resolve("sub/b.txt"), "bee");
+        Files.writeString(root.resolve("ignored.bin"), "nope");
+
+        try (Stream<Document> docs = new FileSystemSource(root).documents()) {
+            List<Document> list = docs.toList();
+            assertEquals(Set.of("a.md", "sub/b.txt"), list.stream().map(Document::id).collect(Collectors.toSet()));
+            Document b = list.stream().filter(d -> d.id().equals("sub/b.txt")).findFirst().orElseThrow();
+            assertEquals("bee", b.text());
+            assertEquals("b.txt", b.metadata().get("filename"));
+        }
+    }
+
+    @Test
+    void skipsInvalidUtf8AndReportsIt(@TempDir Path root) throws Exception {
+        Files.write(root.resolve("bad.txt"), new byte[] {(byte) 0xC3, (byte) 0x28});
+        Files.writeString(root.resolve("ok.txt"), "fine");
+        List<Path> skipped = new ArrayList<>();
+
+        try (Stream<Document> docs =
+                new FileSystemSource(root, FileSystemSource.DEFAULT_EXTENSIONS, skipped::add).documents()) {
+            assertEquals(List.of("ok.txt"), docs.map(Document::id).toList());
+        }
+        assertEquals(List.of(root.resolve("bad.txt")), skipped);
+    }
+
+    @Test
+    void acceptsASingleFile(@TempDir Path root) throws Exception {
+        Path f = Files.writeString(root.resolve("note.txt"), "solo");
+        try (Stream<Document> docs = new FileSystemSource(f).documents()) {
+            assertEquals(List.of("note.txt"), docs.map(Document::id).toList());
+        }
+    }
+}
