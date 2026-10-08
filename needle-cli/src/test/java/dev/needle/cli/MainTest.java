@@ -60,6 +60,40 @@ class MainTest {
     }
 
     @Test
+    void evalComparesModesAndListsMisses(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("lucene.md"), "Lucene provides BM25 ranking and HNSW vector search.");
+        Files.writeString(docs.resolve("cooking.md"), "Simmer the tomato sauce for twenty minutes.");
+        Path queries = Files.writeString(tmp.resolve("q.jsonl"), """
+                {"id": "q1", "query": "BM25 ranking", "relevant": ["lucene.md"]}
+                {"id": "q2", "query": "tomato sauce", "relevant": {"cooking.md": 2}}
+                {"id": "q3", "query": "quantum chromodynamics", "relevant": ["cooking.md"]}
+                """);
+        String index = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", index);
+
+        String out = run(0, "eval", queries.toString(), "-i", index, "--modes", "LEXICAL,HYBRID",
+                "--ks", "1,3", "--show-misses");
+        assertTrue(out.contains("3 queries") && out.contains("LEXICAL") && out.contains("HYBRID"), out);
+        assertTrue(out.contains("recall@1") && out.contains("ndcg@3") && out.contains("mrr@3"), out);
+        assertTrue(out.contains("[q3] quantum chromodynamics"), "q3 matches nothing lexically: " + out);
+
+        Path json = tmp.resolve("report.json");
+        run(0, "eval", queries.toString(), "-i", index, "--modes", "LEXICAL", "--json", json.toString());
+        assertTrue(Files.readString(json).contains("\"label\" : \"LEXICAL\""));
+    }
+
+    @Test
+    void evalWithMalformedQueriesFailsCleanly(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "hello");
+        String index = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", index);
+        Path bad = Files.writeString(tmp.resolve("bad.jsonl"), "{\"query\": \"x\"}\n");
+        run(2, "eval", bad.toString(), "-i", index);
+    }
+
+    @Test
     void queryWithoutIndexFailsCleanly(@TempDir Path tmp) {
         run(2, "query", "anything", "-i", tmp.resolve("missing").toString());
     }

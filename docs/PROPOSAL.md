@@ -73,8 +73,9 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 | `needle-core` | `Needle` facade, Lucene index (BM25 + HNSW in one index), RRF, default chunker |
 | `needle-ingest` | Sources and parsers (M1: filesystem text; Tika and connectors later) |
 | `needle-embed` | Embedder implementations |
-| `needle-cli` | `needle index` / `needle query` (shaded runnable jar) |
-| *Planned:* `needle-rerank`, `needle-graph`, `needle-agent`, `needle-eval`, `needle-server`, `needle-py` | |
+| `needle-eval` | Labelled-query evaluation: recall@k, nDCG@k, MRR@k, latency percentiles; works with any search function |
+| `needle-cli` | `needle index` / `needle query` / `needle eval` (shaded runnable jar) |
+| *Planned:* `needle-rerank`, `needle-graph`, `needle-agent`, `needle-server`, `needle-py` | |
 
 ## 5. Milestones
 
@@ -87,6 +88,10 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 | **M5 - ecosystem** | REST/gRPC server, Python client + LangChain/LlamaIndex adapters, Spring Boot starter, more connectors |
 
 ### Milestone status
+
+**M2 is delivered as several PRs, eval harness first** so every later change can be measured:
+(1) eval harness - *done*; (2) reranker SPI + ONNX cross-encoder and ONNX embedder; (3) query rewriting,
+structure-aware chunking, Tika parsing.
 
 M1 is implemented. Deviations from the original plan, with reasons:
 

@@ -25,6 +25,10 @@
       <artifactId>needle-embed</artifactId>
     </dependency>
     <dependency>
+      <groupId>dev.needle</groupId>
+      <artifactId>needle-eval</artifactId>
+    </dependency>
+    <dependency>
       <groupId>info.picocli</groupId>
       <artifactId>picocli</artifactId>
     </dependency>
