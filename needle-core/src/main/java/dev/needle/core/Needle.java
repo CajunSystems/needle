@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Entry point: ingest documents and run hybrid search.
@@ -42,13 +43,23 @@ public final class Needle implements Closeable {
     private final Embedder embedder;
     private final Fuser fuser;
     private final Reranker reranker;
+    private final boolean readOnly;
 
     private Needle(Builder b) {
         this.embedder = b.embedder;
         this.chunker = b.chunker;
         this.fuser = b.fuser;
         this.reranker = b.reranker;
-        this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions());
+        this.readOnly = b.readOnly;
+        if (b.readOnly) {
+            if (b.indexDir == null) {
+                throw new IllegalArgumentException("a read-only Needle needs an indexDir");
+            }
+            // Dimensions come from the index itself, so no embedder.dimensions() call (which may be a paid probe).
+            this.index = LuceneIndex.openReadOnly(b.indexDir);
+        } else {
+            this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions());
+        }
     }
 
     public static Builder builder() {
@@ -59,16 +70,34 @@ public final class Needle implements Closeable {
         indexAll(List.of(document));
     }
 
-    /** Chunks, embeds and (re)indexes documents, then commits. Safe to repeat for the same ids. */
+    /**
+     * Chunks, embeds and (re)indexes documents, then commits. Safe to repeat for the same ids.
+     * Chunks from all given documents share embedding batches, so pass many documents at once.
+     */
     public void indexAll(Collection<Document> documents) {
-        for (Document doc : documents) {
-            List<Chunk> chunks = chunker.chunk(doc);
-            index.replaceDocument(doc.id(), chunks, embed(chunks));
+        requireWritable();
+        List<Document> docs = List.copyOf(documents);
+        List<List<Chunk>> chunksPerDoc = docs.stream().map(chunker::chunk).toList();
+        List<Chunk> all = chunksPerDoc.stream().flatMap(List::stream).toList();
+        List<float[]> vectors = embed(all);
+
+        int offset = 0;
+        for (int i = 0; i < docs.size(); i++) {
+            List<Chunk> chunks = chunksPerDoc.get(i);
+            List<float[]> docVectors = vectors == null ? null : vectors.subList(offset, offset + chunks.size());
+            index.replaceDocument(docs.get(i).id(), chunks, docVectors);
+            offset += chunks.size();
         }
         index.commit();
     }
 
+    /** Ids of all indexed documents. */
+    public Set<String> documentIds() {
+        return index.documentIds();
+    }
+
     public void delete(String documentId) {
+        requireWritable();
         index.deleteDocument(documentId);
         index.commit();
     }
@@ -83,10 +112,12 @@ public final class Needle implements Closeable {
 
     public SearchResult search(SearchRequest request) {
         SearchMode mode = request.mode();
-        if (mode == SearchMode.SEMANTIC && embedder == null) {
-            throw new IllegalStateException("SEMANTIC search requires an Embedder");
+        boolean semantic = embedder != null && index.hasVectors();
+        if (mode == SearchMode.SEMANTIC && !semantic) {
+            throw new IllegalStateException(
+                    "SEMANTIC search requires an Embedder and an index that was built with embeddings");
         }
-        if (mode == SearchMode.HYBRID && embedder == null) {
+        if (mode == SearchMode.HYBRID && !semantic) {
             mode = SearchMode.LEXICAL;
         }
 
@@ -119,6 +150,12 @@ public final class Needle implements Closeable {
         return new SearchResult(ranked, new Trace(stages));
     }
 
+    private void requireWritable() {
+        if (readOnly) {
+            throw new IllegalStateException("this Needle was opened read-only");
+        }
+    }
+
     private List<float[]> embed(List<Chunk> chunks) {
         if (embedder == null) {
             return null;
@@ -147,6 +184,16 @@ public final class Needle implements Closeable {
         private Chunker chunker = new RecursiveChunker();
         private Fuser fuser = new ReciprocalRankFusion();
         private Reranker reranker = Reranker.noop();
+        private boolean readOnly;
+
+        /**
+         * Opens an existing index for searching only: no write lock, no commits, so queries can run
+         * alongside an indexer. Requires {@link #indexDir}; indexing and deleting then throw.
+         */
+        public Builder readOnly(boolean readOnly) {
+            this.readOnly = readOnly;
+            return this;
+        }
 
         /** Where to persist the index; omit for an in-memory index. */
         public Builder indexDir(Path dir) {

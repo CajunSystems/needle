@@ -131,5 +131,93 @@ class NeedleTest {
                     public List<float[]> embedDocuments(List<String> t) { return List.of(); }
                 }).build());
         assertTrue(e.getMessage().contains("4-dimensional"), e.getMessage());
+
+        // The failed open must release write.lock so a corrected retry succeeds.
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            assertEquals(4, n.chunkCount());
+        }
+    }
+
+    @Test
+    void readOnlyOpenNeedsNoLockWritesNothingAndRunsAlongsideAWriter(@TempDir Path dir) throws Exception {
+        try (Needle writer = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            writer.indexAll(CORPUS);
+            List<String> before = fileNames(dir);
+
+            // A writer holds write.lock; readers must still open, and must not touch the index.
+            try (Needle reader = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).readOnly(true).build()) {
+                assertEquals("cars", docIds(reader.search("automobile")).get(0));
+                assertThrows(IllegalStateException.class, () -> reader.index(new Document("x", "y")));
+                assertThrows(IllegalStateException.class, () -> reader.delete("cars"));
+            }
+            assertEquals(before, fileNames(dir));
+        }
+        // Read-only opens after the writer closed must not create a new commit either.
+        List<String> closed = fileNames(dir);
+        try (Needle reader = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).readOnly(true).build()) {
+            reader.search("kitten");
+        }
+        assertEquals(closed, fileNames(dir));
+    }
+
+    @Test
+    void readOnlyDoesNotAskTheEmbedderForDimensions(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        dev.needle.api.spi.Embedder noProbe = new ConceptEmbedder() {
+            @Override
+            public int dimensions() {
+                throw new AssertionError("dimensions() must not be called when opening read-only");
+            }
+        };
+        try (Needle n = Needle.builder().indexDir(dir).embedder(noProbe).readOnly(true).build()) {
+            assertEquals("cars", docIds(n.search("vehicle")).get(0));
+        }
+    }
+
+    @Test
+    void readOnlyOnMissingIndexFailsClearly(@TempDir Path dir) {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> Needle.builder().indexDir(dir).readOnly(true).build());
+        assertTrue(e.getMessage().contains("No index"), e.getMessage());
+    }
+
+    @Test
+    void reindexingToEmptyTextRemovesTheDocument() {
+        try (Needle n = newNeedle()) {
+            n.index(new Document("doc", "something searchable"));
+            n.index(new Document("doc", "   "));
+            assertEquals(0, n.chunkCount());
+            assertTrue(n.documentIds().isEmpty());
+        }
+    }
+
+    @Test
+    void embeddingBatchesSpanDocuments() {
+        int[] calls = {0};
+        ConceptEmbedder counting = new ConceptEmbedder() {
+            @Override
+            public List<float[]> embedDocuments(List<String> texts) {
+                calls[0]++;
+                return super.embedDocuments(texts);
+            }
+        };
+        List<Document> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            many.add(new Document("d" + i, "tiny doc " + i));
+        }
+        try (Needle n = Needle.builder().embedder(counting).build()) {
+            n.indexAll(many);
+            assertEquals(100, n.chunkCount());
+            assertEquals(100, n.documentIds().size());
+        }
+        assertEquals(2, calls[0], "100 chunks should be embedded in 2 batches of up to 64, not 100 calls");
+    }
+
+    private static List<String> fileNames(Path dir) throws java.io.IOException {
+        try (var files = java.nio.file.Files.list(dir)) {
+            return files.map(p -> p.getFileName().toString()).filter(n -> !n.equals("write.lock")).sorted().toList();
+        }
     }
 }

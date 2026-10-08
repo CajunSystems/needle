@@ -11,7 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -96,7 +96,7 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
                 if (status / 100 != 2) {
                     throw new EmbeddingException("Embedding request failed: HTTP " + status + " " + res.body());
                 }
-                return parse(res.body(), inputs.size());
+                return parse(res.body(), inputs.size(), dimensions);
             } catch (IOException e) {
                 if (attempt >= MAX_ATTEMPTS) {
                     throw new EmbeddingException("Embedding request failed: " + e.getMessage(), e);
@@ -118,7 +118,8 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
         }
     }
 
-    private static List<float[]> parse(String body, int expected) throws IOException {
+    /** @param expectedDims required vector length, or 0 if not yet known (probe) */
+    private static List<float[]> parse(String body, int expected, int expectedDims) throws IOException {
         JsonNode data = JSON.readTree(body).path("data");
         if (!data.isArray() || data.size() != expected) {
             throw new EmbeddingException("Expected " + expected + " embeddings in response, got: " + body);
@@ -130,13 +131,21 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
             if (idx < 0 || idx >= expected || !emb.isArray()) {
                 throw new EmbeddingException("Malformed embedding response: " + body);
             }
+            if (out[idx] != null) {
+                throw new EmbeddingException("Duplicate embedding index " + idx + " in response: " + body);
+            }
+            if (expectedDims != 0 && emb.size() != expectedDims) {
+                throw new EmbeddingException("Server returned " + emb.size() + "-dimensional vectors but "
+                        + expectedDims + " were expected. The server may be ignoring the 'dimensions' request "
+                        + "parameter (e.g. Ollama): set dimensions to the model's native size, or omit it.");
+            }
             float[] v = new float[emb.size()];
             for (int i = 0; i < v.length; i++) {
                 v[i] = (float) emb.get(i).asDouble();
             }
             out[idx] = v;
         }
-        return new ArrayList<>(List.of(out));
+        return Arrays.asList(out);
     }
 
     public static final class Builder {

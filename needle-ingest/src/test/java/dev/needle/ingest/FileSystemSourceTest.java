@@ -51,4 +51,16 @@ class FileSystemSourceTest {
             assertEquals(List.of("note.txt"), docs.map(Document::id).toList());
         }
     }
+
+    @Test
+    void aFileNamedExplicitlyIsReadWhateverItsExtension(@TempDir Path root) throws Exception {
+        Path f = Files.writeString(root.resolve("notes.org"), "* heading");
+        try (Stream<Document> docs = new FileSystemSource(f).documents()) {
+            assertEquals(List.of("notes.org"), docs.map(Document::id).toList());
+        }
+        // ...but inside a directory the extension filter still applies.
+        try (Stream<Document> docs = new FileSystemSource(root).documents()) {
+            assertEquals(List.of(), docs.toList());
+        }
+    }
 }

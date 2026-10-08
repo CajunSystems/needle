@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /** Test double: maps synonyms onto the same dimension, standing in for a real semantic model. */
-final class ConceptEmbedder implements Embedder {
+class ConceptEmbedder implements Embedder {
 
     private static final Map<String, Integer> CONCEPTS = Map.of(
             "car", 0, "automobile", 0, "vehicle", 0,

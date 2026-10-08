@@ -37,11 +37,20 @@ final class QueryCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
+        try {
+            return search();
+        } catch (IllegalStateException e) {
+            System.err.println(e.getMessage());
+            return 2;
+        }
+    }
+
+    private int search() {
         if (!Files.isDirectory(options.indexDir)) {
             System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
             return 2;
         }
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build()).build()) {
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build()).readOnly(true).build()) {
             SearchResult result =
                     needle.search(new SearchRequest(query, topK, mode, filters));
             int i = 1;

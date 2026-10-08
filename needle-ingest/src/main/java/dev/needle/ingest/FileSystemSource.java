@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 /**
  * Reads text files under a directory (or a single file). The document id is the path relative
  * to the root, so re-running over the same tree updates documents instead of duplicating them.
+ * A single file named as the root is always read, whatever its extension.
  * Files that are not valid UTF-8 are skipped and reported to {@code onSkip}.
  */
 public final class FileSystemSource implements DocumentSource {
@@ -26,6 +27,8 @@ public final class FileSystemSource implements DocumentSource {
     private final Path root;
     private final Set<String> extensions;
     private final Consumer<Path> onSkip;
+    private final boolean singleFile;
+    private final Path base;
 
     public FileSystemSource(Path root) {
         this(root, DEFAULT_EXTENSIONS, p -> {});
@@ -35,6 +38,9 @@ public final class FileSystemSource implements DocumentSource {
         this.root = root;
         this.extensions = extensions;
         this.onSkip = onSkip;
+        this.singleFile = Files.isRegularFile(root);
+        Path parent = root.getParent();
+        this.base = singleFile ? (parent == null ? Path.of("") : parent) : root;
     }
 
     @Override
@@ -48,6 +54,9 @@ public final class FileSystemSource implements DocumentSource {
     }
 
     private boolean accepts(Path p) {
+        if (singleFile) {
+            return true; // a file named explicitly is indexed whatever its extension
+        }
         String name = p.getFileName().toString();
         int dot = name.lastIndexOf('.');
         return dot > 0 && extensions.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT));
@@ -56,7 +65,6 @@ public final class FileSystemSource implements DocumentSource {
     private Stream<Document> read(Path file) {
         try {
             String text = Files.readString(file);
-            Path base = Files.isDirectory(root) ? root : root.getParent() == null ? Path.of("") : root.getParent();
             String id = base.relativize(file).toString().replace('\\', '/');
             return Stream.of(new Document(id, text, Map.of("path", id, "filename", file.getFileName().toString())));
         } catch (MalformedInputException e) {

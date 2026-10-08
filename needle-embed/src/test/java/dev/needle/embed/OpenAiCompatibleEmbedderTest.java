@@ -27,6 +27,7 @@ class OpenAiCompatibleEmbedderTest {
     private final List<String> authHeaders = new CopyOnWriteArrayList<>();
     private final AtomicInteger failuresLeft = new AtomicInteger();
     private int failureStatus = 500;
+    private volatile String fixedResponse;
 
     @BeforeEach
     void start() throws Exception {
@@ -37,6 +38,13 @@ class OpenAiCompatibleEmbedderTest {
             authHeaders.add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
             if (failuresLeft.getAndDecrement() > 0) {
                 exchange.sendResponseHeaders(failureStatus, -1);
+                exchange.close();
+                return;
+            }
+            if (fixedResponse != null) {
+                byte[] fixed = fixedResponse.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, fixed.length);
+                exchange.getResponseBody().write(fixed);
                 exchange.close();
                 return;
             }
@@ -104,5 +112,21 @@ class OpenAiCompatibleEmbedderTest {
         failureStatus = 401;
         assertThrows(EmbeddingException.class, () -> embedder().build().embedQuery("x"));
         assertEquals(1, requestBodies.size());
+    }
+
+    @Test
+    void rejectsVectorsOfUnexpectedSizeNamingTheLikelyCause() {
+        // The fake server returns 3-dim vectors; the caller was promised 512.
+        EmbeddingException e = assertThrows(EmbeddingException.class,
+                () -> embedder().dimensions(512).build().embedDocuments(List.of("x")));
+        assertTrue(e.getMessage().contains("3-dimensional") && e.getMessage().contains("ignoring"), e.getMessage());
+    }
+
+    @Test
+    void duplicateIndexInResponseIsAnEmbeddingExceptionNotAnNpe() {
+        fixedResponse = "{\"data\":[{\"index\":0,\"embedding\":[1,2]},{\"index\":0,\"embedding\":[3,4]}]}";
+        EmbeddingException e = assertThrows(EmbeddingException.class,
+                () -> embedder().build().embedDocuments(List.of("a", "b")));
+        assertTrue(e.getMessage().contains("Duplicate"), e.getMessage());
     }
 }

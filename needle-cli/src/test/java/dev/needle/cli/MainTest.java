@@ -43,4 +43,35 @@ class MainTest {
     void queryWithoutIndexFailsCleanly(@TempDir Path tmp) {
         run(2, "query", "anything", "-i", tmp.resolve("missing").toString());
     }
+
+    @Test
+    void pruneRemovesDeletedFilesButPlainReindexKeepsThem(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "zebra stripes");
+        Files.writeString(docs.resolve("b.md"), "giraffe neck");
+        String index = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", index);
+
+        Files.move(docs.resolve("a.md"), docs.resolve("c.md"));
+        run(0, "index", docs.toString(), "-i", index);
+        assertTrue(run(0, "query", "zebra", "-i", index).contains("a.md"), "without --prune the stale file stays");
+
+        assertTrue(run(0, "index", docs.toString(), "-i", index, "--prune").contains("pruned 1"));
+        String out = run(0, "query", "zebra", "-i", index);
+        assertTrue(out.contains("c.md") && !out.contains("a.md"), out);
+    }
+
+    @Test
+    void openAiV3ModelsDefaultToTheLuceneDimensionLimit() {
+        EmbedderOptions o = parse("--embedder", "openai");
+        assertEquals(1024, o.effectiveDims());
+        assertEquals(256, parse("--embedder", "openai", "--embed-dims", "256").effectiveDims());
+        assertEquals(null, parse("--embedder", "openai", "--embed-model", "nomic-embed-text").effectiveDims());
+    }
+
+    private static EmbedderOptions parse(String... args) {
+        EmbedderOptions o = new EmbedderOptions();
+        new CommandLine(o).parseArgs(args);
+        return o;
+    }
 }

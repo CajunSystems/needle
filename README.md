@@ -30,6 +30,8 @@ try (Needle needle = Needle.builder()
 Re-indexing a document id replaces it. `SearchMode.LEXICAL` / `SEMANTIC` / `HYBRID` (default) select
 the retrievers; every result carries its rank per retriever and the result has a per-stage timing trace.
 
+`Needle.builder().readOnly(true)` opens an existing index for searching only (no write lock, no commits).
+
 Swap any stage by implementing an interface from `dev.needle.api.spi`
 (`Chunker`, `Embedder`, `Fuser`, `Reranker`, `DocumentSource`) and passing it to the builder.
 
@@ -49,7 +51,10 @@ needle query "how do I rotate keys" --embedder openai --embed-url http://localho
        --embed-model nomic-embed-text --embed-dims 768
 ```
 
-Use the same embedder options for `index` and `query`.
+Use the same embedder options for `index` and `query`. Re-running `index` updates documents by path;
+add `--prune` to also remove documents that no longer exist on disk (only for an index dedicated to that
+source). `query` opens the index read-only, so it never blocks on, or conflicts with, a running `index`.
+OpenAI `text-embedding-3-*` models default to `--embed-dims 1024` to fit Lucene's limit.
 
 ## Modules
 

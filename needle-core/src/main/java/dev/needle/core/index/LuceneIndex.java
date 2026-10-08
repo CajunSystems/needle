@@ -22,9 +22,13 @@ import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.document.StoredField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.document.TextField;
+import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.MultiTerms;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.index.Terms;
+import org.apache.lucene.index.TermsEnum;
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
@@ -38,6 +42,8 @@ import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.IOUtils;
 
 /**
  * One Lucene index holding BM25 postings and an HNSW vector field side by side, so both
@@ -59,11 +65,13 @@ public final class LuceneIndex implements Closeable {
 
     private final Directory directory;
     private final Analyzer analyzer;
-    private final IndexWriter writer;
+    private final IndexWriter writer; // null when opened read-only
     private final SearcherManager searchers;
     private final int vectorDims;
 
     /**
+     * Opens (or creates) a writable index.
+     *
      * @param path       index directory, or {@code null} for an in-memory index
      * @param vectorDims embedding dimensionality, or 0 for a lexical-only index
      */
@@ -78,28 +86,80 @@ public final class LuceneIndex implements Closeable {
         }
         this.vectorDims = vectorDims;
         this.analyzer = analyzer;
+        Directory dir = null;
+        IndexWriter w = null;
+        SearcherManager sm = null;
         try {
-            this.directory = path == null ? new ByteBuffersDirectory() : FSDirectory.open(path);
-            this.writer = new IndexWriter(directory, new IndexWriterConfig(analyzer));
-            checkDimensions();
-            this.searchers = new SearcherManager(writer, null);
+            dir = path == null ? new ByteBuffersDirectory() : FSDirectory.open(path);
+            w = new IndexWriter(dir, new IndexWriterConfig(analyzer));
+            checkDimensions(w);
+            sm = new SearcherManager(w, null);
         } catch (IOException e) {
+            // Release write.lock so the caller can retry (e.g. after fixing a dimension mismatch).
+            IOUtils.closeWhileHandlingException(sm, w, dir);
+            throw new UncheckedIOException(e);
+        } catch (RuntimeException e) {
+            IOUtils.closeWhileHandlingException(sm, w, dir);
+            throw e;
+        }
+        this.directory = dir;
+        this.writer = w;
+        this.searchers = sm;
+    }
+
+    private LuceneIndex(Directory directory, SearcherManager searchers, int vectorDims, Analyzer analyzer) {
+        this.directory = directory;
+        this.writer = null;
+        this.searchers = searchers;
+        this.vectorDims = vectorDims;
+        this.analyzer = analyzer;
+    }
+
+    /**
+     * Opens an existing index for searching only. Takes no write lock, writes nothing, and reads the
+     * vector dimensionality from the index, so any number of readers can run alongside one writer.
+     */
+    public static LuceneIndex openReadOnly(Path path) {
+        Directory dir = null;
+        DirectoryReader reader = null;
+        try {
+            dir = FSDirectory.open(path);
+            if (!DirectoryReader.indexExists(dir)) {
+                IOUtils.closeWhileHandlingException(dir);
+                throw new IllegalStateException("No index found at " + path);
+            }
+            reader = DirectoryReader.open(dir);
+            String dims = reader.getIndexCommit().getUserData().get(COMMIT_DIMS);
+            SearcherManager sm = new SearcherManager(reader, null);
+            return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), new StandardAnalyzer());
+        } catch (IOException e) {
+            IOUtils.closeWhileHandlingException(reader, dir);
             throw new UncheckedIOException(e);
         }
     }
 
-    private void checkDimensions() {
+    /** Records the vector size in the commit, and rejects an index built with a different size. */
+    private void checkDimensions(IndexWriter w) {
         Map<String, String> commitData = new HashMap<>();
-        for (Map.Entry<String, String> e : writer.getLiveCommitData()) {
+        for (Map.Entry<String, String> e : w.getLiveCommitData()) {
             commitData.put(e.getKey(), e.getValue());
         }
         String existing = commitData.get(COMMIT_DIMS);
-        if (existing != null && Integer.parseInt(existing) != vectorDims) {
+        if (existing == null) {
+            commitData.put(COMMIT_DIMS, Integer.toString(vectorDims));
+            w.setLiveCommitData(commitData.entrySet());
+        } else if (Integer.parseInt(existing) != vectorDims) {
             throw new IllegalStateException("Index was built with " + existing + "-dimensional vectors but the "
                     + "configured embedder produces " + vectorDims + ". Re-index into a fresh directory.");
         }
-        commitData.put(COMMIT_DIMS, Integer.toString(vectorDims));
-        writer.setLiveCommitData(commitData.entrySet());
+        // Matching dimensions: write nothing, so merely opening an index never creates a new commit.
+    }
+
+    private IndexWriter requireWriter() {
+        if (writer == null) {
+            throw new IllegalStateException("index was opened read-only");
+        }
+        return writer;
     }
 
     public boolean hasVectors() {
@@ -114,13 +174,18 @@ public final class LuceneIndex implements Closeable {
         if (vectors == null && hasVectors() && !chunks.isEmpty()) {
             throw new IllegalArgumentException("index has vectors; chunks must be embedded");
         }
+        IndexWriter w = requireWriter();
         try {
-            writer.deleteDocuments(new Term(F_DOC_ID, docId));
+            if (chunks.isEmpty()) {
+                w.deleteDocuments(new Term(F_DOC_ID, docId));
+                return;
+            }
             List<Document> docs = new ArrayList<>(chunks.size());
             for (int i = 0; i < chunks.size(); i++) {
                 docs.add(toLucene(chunks.get(i), vectors == null ? null : vectors.get(i)));
             }
-            writer.addDocuments(docs);
+            // Atomic delete-then-add: a refresh never sees the document with zero chunks.
+            w.updateDocuments(new Term(F_DOC_ID, docId), docs);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -128,7 +193,7 @@ public final class LuceneIndex implements Closeable {
 
     public void deleteDocument(String docId) {
         try {
-            writer.deleteDocuments(new Term(F_DOC_ID, docId));
+            requireWriter().deleteDocuments(new Term(F_DOC_ID, docId));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -137,11 +202,30 @@ public final class LuceneIndex implements Closeable {
     /** Durably commits and makes all writes visible to searches. */
     public void commit() {
         try {
-            writer.commit();
+            requireWriter().commit();
             searchers.maybeRefreshBlocking();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** Ids of all indexed documents (not chunks). */
+    public Set<String> documentIds() {
+        return withSearcher(searcher -> {
+            try {
+                Set<String> ids = new LinkedHashSet<>();
+                Terms terms = MultiTerms.getTerms(searcher.getIndexReader(), F_DOC_ID);
+                if (terms != null) {
+                    TermsEnum te = terms.iterator();
+                    for (BytesRef ref = te.next(); ref != null; ref = te.next()) {
+                        ids.add(ref.utf8ToString());
+                    }
+                }
+                return ids;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
     }
 
     public int chunkCount() {
@@ -268,7 +352,9 @@ public final class LuceneIndex implements Closeable {
     public void close() {
         try {
             searchers.close();
-            writer.close();
+            if (writer != null) {
+                writer.close();
+            }
             directory.close();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
