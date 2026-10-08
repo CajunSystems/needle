@@ -35,11 +35,14 @@ final class QueryCommand implements Callable<Integer> {
     @Mixin
     EmbedderOptions options;
 
+    @Mixin
+    RerankerOptions rerank;
+
     @Override
     public Integer call() {
         try {
             return search();
-        } catch (IllegalStateException e) {
+        } catch (IllegalStateException | IllegalArgumentException | dev.needle.embed.RerankException e) {
             System.err.println(e.getMessage());
             return 2;
         }
@@ -50,7 +53,8 @@ final class QueryCommand implements Callable<Integer> {
             System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
             return 2;
         }
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build()).readOnly(true).build()) {
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build())
+                .reranker(rerank.build()).rerankDepth(rerank.depth).readOnly(true).build()) {
             SearchResult result =
                     needle.search(new SearchRequest(query, topK, mode, filters));
             int i = 1;

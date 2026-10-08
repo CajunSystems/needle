@@ -56,6 +56,28 @@ add `--prune` to also remove documents that no longer exist on disk (only for an
 source). `query` opens the index read-only, so it never blocks on, or conflicts with, a running `index`.
 OpenAI `text-embedding-3-*` models default to `--embed-dims 1024` to fit Lucene's limit.
 
+## Reranking
+
+A reranker re-scores the best fused candidates with a cross-encoder, which is usually the biggest single
+quality gain over plain hybrid retrieval. Any Cohere/Jina/vLLM-style `/rerank` endpoint works:
+
+```bash
+export RERANK_API_KEY=...
+needle query "rotate api keys" --reranker http --rerank-url https://api.jina.ai/v1/rerank \
+       --rerank-model jina-reranker-v2-base-multilingual --rerank-depth 50
+```
+
+```java
+Needle.builder().indexDir(dir).embedder(embedder)
+        .reranker(HttpReranker.builder().url(url).model(model).apiKey(key).build())
+        .rerankDepth(50)          // fused candidates sent to the reranker (never fewer than topK)
+        .build();
+```
+
+`needle eval ... --reranker http ...` reports every mode with and without the reranker (`HYBRID`,
+`HYBRID+rerank`), so you can see whether reranking earns its latency and cost on your data.
+Any `Reranker` implementation can be plugged in the same way.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),
@@ -82,7 +104,7 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 ## Modules
 
 `needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, `Needle` facade) · `needle-ingest`
-(sources) · `needle-embed` (embedders) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+(sources) · `needle-embed` (embedders, remote reranker) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits (M1)
 

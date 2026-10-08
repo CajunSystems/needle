@@ -244,6 +244,38 @@ class NeedleTest {
         }
     }
 
+    @Test
+    void rerankerSeesOnlyRerankDepthCandidatesButNeverFewerThanTopK() {
+        List<Integer> seenSizes = new java.util.ArrayList<>();
+        dev.needle.api.spi.Reranker reversing = (query, candidates, limit) -> {
+            seenSizes.add(candidates.size());
+            List<Hit> reversed = new java.util.ArrayList<>(candidates);
+            java.util.Collections.reverse(reversed);
+            return reversed.subList(0, Math.min(limit, reversed.size()));
+        };
+        List<Document> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            many.add(new Document("d" + i, "shared term number " + i));
+        }
+        try (Needle n = Needle.builder().reranker(reversing).rerankDepth(5).build()) {
+            n.indexAll(many);
+
+            SearchResult small = n.search(SearchRequest.of("shared term").withTopK(3));
+            assertEquals(5, seenSizes.get(0), "rerankDepth bounds what the reranker sees");
+            assertEquals(3, small.hits().size());
+
+            SearchResult large = n.search(SearchRequest.of("shared term").withTopK(12));
+            assertEquals(12, seenSizes.get(1), "topK larger than the depth must still be fully served");
+            assertEquals(12, large.hits().size());
+            assertEquals("rerank", small.trace().stages().get(small.trace().stages().size() - 1).name());
+        }
+    }
+
+    @Test
+    void rerankDepthMustBePositive() {
+        assertThrows(IllegalArgumentException.class, () -> Needle.builder().rerankDepth(0));
+    }
+
     private static List<String> fileNames(Path dir) throws java.io.IOException {
         try (var files = java.nio.file.Files.list(dir)) {
             return files.map(p -> p.getFileName().toString()).filter(n -> !n.equals("write.lock")).sorted().toList();

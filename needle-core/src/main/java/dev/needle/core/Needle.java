@@ -44,6 +44,7 @@ public final class Needle implements Closeable {
     private final Fuser fuser;
     private final Reranker reranker;
     private final boolean readOnly;
+    private final int rerankDepth;
 
     private Needle(Builder b) {
         this.embedder = b.embedder;
@@ -51,6 +52,7 @@ public final class Needle implements Closeable {
         this.fuser = b.fuser;
         this.reranker = b.reranker;
         this.readOnly = b.readOnly;
+        this.rerankDepth = b.rerankDepth;
         if (b.readOnly) {
             if (b.indexDir == null) {
                 throw new IllegalArgumentException("a read-only Needle needs an indexDir");
@@ -164,7 +166,10 @@ public final class Needle implements Closeable {
         stages.add(stage("fusion", t, candidates.size()));
 
         t = System.nanoTime();
-        List<Hit> ranked = reranker.rerank(request.query(), candidates, request.topK());
+        // Rerankers (cross-encoders) cost per candidate, so only the best fused candidates reach them -
+        // but never fewer than the caller asked for.
+        int depth = Math.min(candidates.size(), Math.max(rerankDepth, request.topK()));
+        List<Hit> ranked = reranker.rerank(request.query(), candidates.subList(0, depth), request.topK());
         stages.add(stage("rerank", t, ranked.size()));
 
         return new SearchResult(ranked, new Trace(stages));
@@ -205,6 +210,19 @@ public final class Needle implements Closeable {
         private Fuser fuser = new ReciprocalRankFusion();
         private Reranker reranker = Reranker.noop();
         private boolean readOnly;
+        private int rerankDepth = 50;
+
+        /**
+         * How many fused candidates are sent to the {@link Reranker} (default 50; at least {@code topK}
+         * are always sent). Larger values can recover more relevant results but cost more per query.
+         */
+        public Builder rerankDepth(int depth) {
+            if (depth < 1) {
+                throw new IllegalArgumentException("rerankDepth must be >= 1");
+            }
+            this.rerankDepth = depth;
+            return this;
+        }
 
         /**
          * Opens an existing index for searching only: no write lock, no commits, so queries can run

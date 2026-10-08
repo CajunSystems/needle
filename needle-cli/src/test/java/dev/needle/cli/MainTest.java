@@ -145,6 +145,69 @@ class MainTest {
         return o;
     }
 
+    /** A fake /rerank endpoint that prefers shorter documents; returns the base URL. */
+    private static com.sun.net.httpserver.HttpServer rerankServer(java.util.concurrent.atomic.AtomicInteger calls)
+            throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/rerank", exchange -> {
+            calls.incrementAndGet();
+            var req = new com.fasterxml.jackson.databind.ObjectMapper().readTree(exchange.getRequestBody().readAllBytes());
+            var results = new StringBuilder();
+            for (int i = 0; i < req.get("documents").size(); i++) {
+                int len = req.get("documents").get(i).asText().length();
+                results.append(i == 0 ? "" : ",").append("{\"index\":").append(i)
+                        .append(",\"relevance_score\":").append(1.0 / len).append("}");
+            }
+            byte[] out = ("{\"results\":[" + results + "]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void queryAndEvalUseAnHttpReranker(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("long.md"), "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda");
+        Files.writeString(docs.resolve("short.md"), "alpha beta");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        Path q = queries(tmp, "{\"query\": \"alpha beta\", \"relevant\": [\"short.md\"]}\n");
+
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = rerankServer(calls);
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/rerank";
+            String[] flags = {"--embedder", "none", "--reranker", "http", "--rerank-url", url, "--rerank-model", "m"};
+
+            String plain = run(0, "query", "alpha beta", "-i", idx, "--embedder", "none", "-k", "2");
+            String reranked = run(0, concat(new String[] {"query", "alpha beta", "-i", idx, "-k", "2", "--explain"}, flags));
+            assertTrue(reranked.indexOf("short.md") < reranked.indexOf("long.md"), reranked);
+            assertTrue(reranked.contains("rerank=1"), "rerank rank shown with --explain: " + reranked);
+            assertTrue(plain.contains("long.md") && plain.contains("short.md"));
+            assertEquals(1, calls.get());
+
+            String eval = run(0, concat(new String[] {"eval", q.toString(), "-i", idx, "--ks", "1", "--warmup", "0"}, flags));
+            assertTrue(eval.contains("LEXICAL") && eval.contains("LEXICAL+rerank"), eval);
+            assertTrue(eval.contains("includes reranker calls"), eval);
+            assertEquals(2, calls.get(), "one more rerank call per query (warm-up 0)");
+        } finally {
+            server.stop(0);
+        }
+
+        // Misconfiguration is a one-line error.
+        String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "http");
+        assertTrue(err.contains("--rerank-url"), err);
+    }
+
+    private static String[] concat(String[] a, String[] b) {
+        String[] out = java.util.Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
     private Path smallIndex(Path tmp, String... indexFlags) throws Exception {
         Path docs = Files.createDirectories(tmp.resolve("docs"));
         Files.writeString(docs.resolve("a.md"), "Lucene provides BM25 ranking.");
