@@ -91,6 +91,14 @@ public final class Needle implements Closeable {
         index.commit();
     }
 
+    /**
+     * Whether {@link SearchMode#SEMANTIC} (and the semantic half of HYBRID) can run: an embedder is
+     * configured and the index was built with vectors. When false, HYBRID silently degrades to LEXICAL.
+     */
+    public boolean semanticSearchAvailable() {
+        return embedder != null && index.hasVectors();
+    }
+
     /** Ids of all indexed documents. */
     public Set<String> documentIds() {
         return index.documentIds();
@@ -117,7 +125,7 @@ public final class Needle implements Closeable {
 
     public SearchResult search(SearchRequest request) {
         SearchMode mode = request.mode();
-        boolean semantic = embedder != null && index.hasVectors();
+        boolean semantic = semanticSearchAvailable();
         if (mode == SearchMode.SEMANTIC && !semantic) {
             throw new IllegalStateException(
                     "SEMANTIC search requires an Embedder and an index that was built with embeddings");

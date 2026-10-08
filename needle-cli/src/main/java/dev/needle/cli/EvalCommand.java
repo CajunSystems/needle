@@ -1,14 +1,19 @@
 package dev.needle.cli;
 
 import dev.needle.api.model.SearchMode;
+import dev.needle.api.spi.Embedder;
 import dev.needle.core.Needle;
+import dev.needle.embed.CachingEmbedder;
 import dev.needle.eval.EvalQuery;
 import dev.needle.eval.EvalReport;
 import dev.needle.eval.Evaluator;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
@@ -24,14 +29,20 @@ final class EvalCommand implements Callable<Integer> {
             + "or \"relevant\":{\"doc.md\":2,\"other.md\":1} for graded judgments. Document ids are the paths shown by `needle query`.")
     Path queriesFile;
 
-    @Option(names = "--modes", split = ",", description = "Modes to compare (default: all that the index supports)")
+    @Option(names = "--modes", split = ",", description = "Modes to compare. Default: LEXICAL, plus SEMANTIC and HYBRID "
+            + "when the index has vectors and an embedder is configured. Explicitly requested modes that cannot run are an error.")
     List<SearchMode> modes;
 
     @Option(names = "--ks", split = ",", defaultValue = "1,5,10", description = "Cut-offs (default: ${DEFAULT-VALUE})")
     List<Integer> ks;
 
-    @Option(names = "--warmup", defaultValue = "0", description = "Untimed warm-up passes before measuring latency")
+    @Option(names = "--warmup", defaultValue = "1",
+            description = "Untimed warm-up passes per mode before measuring latency (default: ${DEFAULT-VALUE})")
     int warmup;
+
+    @Option(names = "--allow-unknown-ids",
+            description = "Only warn (instead of failing) when judgments reference documents that are not in the index")
+    boolean allowUnknownIds;
 
     @Option(names = "--json", description = "Also write the full per-query reports to this file")
     Path jsonOut;
@@ -49,37 +60,77 @@ final class EvalCommand implements Callable<Integer> {
             return 2;
         }
         try {
-            List<EvalQuery> queries = EvalQuery.loadJsonl(queriesFile);
-            List<SearchMode> toRun = modes != null ? modes
-                    : options.kind == EmbedderOptions.Kind.none ? List.of(SearchMode.LEXICAL)
-                            : List.of(SearchMode.LEXICAL, SearchMode.SEMANTIC, SearchMode.HYBRID);
-
-            List<EvalReport> reports = new ArrayList<>();
-            try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build())
-                    .readOnly(true).build()) {
-                Evaluator evaluator = new Evaluator(ks, warmup);
-                for (SearchMode mode : toRun) {
-                    reports.add(evaluator.run(mode.name(), needle::search, queries, mode));
-                }
-            }
-            print(reports);
-            if (showMisses) {
-                reports.forEach(this::printMisses);
-            }
-            if (jsonOut != null) {
-                Files.writeString(jsonOut, "[" + String.join(",", reports.stream().map(EvalReport::toJson).toList()) + "]");
-            }
-            return 0;
+            return evaluate();
         } catch (IllegalArgumentException | IllegalStateException e) {
             System.err.println(e.getMessage());
             return 2;
-        } catch (java.io.IOException e) {
-            System.err.println("Could not write " + jsonOut + ": " + e.getMessage());
+        } catch (UncheckedIOException | IOException e) {
+            System.err.println("I/O error: " + e.getMessage());
             return 2;
         }
     }
 
-    private static void print(List<EvalReport> reports) {
+    private int evaluate() throws IOException {
+        List<EvalQuery> queries = EvalQuery.loadJsonl(queriesFile);
+        Evaluator evaluator = new Evaluator(ks, warmup); // validates ks and warmup before any work
+
+        Embedder embedder = options.build();
+        Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
+        List<EvalReport> reports = new ArrayList<>();
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(cached).readOnly(true).build()) {
+            checkJudgments(queries, needle.documentIds());
+
+            boolean semantic = needle.semanticSearchAvailable();
+            List<SearchMode> toRun = modes != null ? modes
+                    : semantic ? List.of(SearchMode.LEXICAL, SearchMode.SEMANTIC, SearchMode.HYBRID)
+                            : List.of(SearchMode.LEXICAL);
+            if (!semantic && toRun.stream().anyMatch(m -> m != SearchMode.LEXICAL)) {
+                // Needle would quietly turn HYBRID into LEXICAL, producing a mislabelled column.
+                throw new IllegalStateException("Cannot evaluate " + toRun.stream().filter(m -> m != SearchMode.LEXICAL).toList()
+                        + ": " + (cached == null ? "--embedder none was given"
+                                : "this index was built without vectors") + ". Use --modes LEXICAL, or re-index with an embedder.");
+            }
+
+            String embeddingNote = null;
+            if (semantic) {
+                // Embed every query once up front: all modes then see identical, cached query vectors,
+                // no paid call is repeated, and network time stays out of the per-mode latency.
+                long start = System.nanoTime();
+                queries.forEach(q -> cached.embedQuery(q.query()));
+                embeddingNote = String.format("query embedding (excluded from latency): %.1f ms/query avg",
+                        (System.nanoTime() - start) / 1e6 / queries.size());
+            }
+            for (SearchMode mode : toRun) {
+                reports.add(evaluator.run(mode.name(), needle::search, queries, mode));
+            }
+            print(reports, embeddingNote);
+        }
+        if (showMisses) {
+            reports.forEach(this::printMisses);
+        }
+        if (jsonOut != null) {
+            Files.writeString(jsonOut, EvalReport.toJson(reports));
+        }
+        return 0;
+    }
+
+    private void checkJudgments(List<EvalQuery> queries, Set<String> indexed) {
+        Set<String> unknown = EvalQuery.unknownDocuments(queries, indexed);
+        if (unknown.isEmpty()) {
+            return;
+        }
+        String shown = String.join(", ", unknown.stream().limit(10).toList()) + (unknown.size() > 10 ? ", ..." : "");
+        String examples = String.join(", ", indexed.stream().sorted().limit(3).toList());
+        String message = unknown.size() + " relevant document id(s) in " + queriesFile + " are not in the index: " + shown
+                + ". Document ids are paths relative to the indexed root with '/' separators"
+                + (examples.isEmpty() ? "" : ", e.g. " + examples) + ".";
+        if (!allowUnknownIds) {
+            throw new IllegalArgumentException(message + " Fix the labels, or pass --allow-unknown-ids to continue.");
+        }
+        System.err.println("warning: " + message);
+    }
+
+    private static void print(List<EvalReport> reports, String embeddingNote) {
         System.out.printf("%d queries%n%n", reports.get(0).queryCount());
         System.out.printf("%-12s", "metric");
         reports.forEach(r -> System.out.printf("%10s", r.label()));
@@ -97,6 +148,12 @@ final class EvalCommand implements Callable<Integer> {
         System.out.printf("%n%-12s", "p95 ms");
         reports.forEach(r -> System.out.printf("%10.1f", r.latencyP95Ms()));
         System.out.println();
+        if (embeddingNote != null) {
+            System.out.println("\n" + embeddingNote);
+        }
+        if (reports.get(0).queryCount() < 20) {
+            System.out.println("note: fewer than 20 queries, so p95 is essentially the slowest query.");
+        }
     }
 
     private void printMisses(EvalReport report) {

@@ -3,10 +3,12 @@ package dev.needle.eval;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,16 +47,21 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
         try {
             lines = Files.readAllLines(file);
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw new IllegalArgumentException("Cannot read queries file " + file + ": " + e, e);
         }
         List<EvalQuery> queries = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
             if (line.isBlank()) {
                 continue;
             }
             try {
-                queries.add(parse(JSON.readTree(line), Integer.toString(i + 1)));
+                EvalQuery q = parse(JSON.readTree(line), Integer.toString(i + 1));
+                if (!ids.add(q.id())) {
+                    throw new IllegalArgumentException("duplicate id '" + q.id() + "'");
+                }
+                queries.add(q);
             } catch (IOException | RuntimeException e) {
                 throw new IllegalArgumentException(file + ":" + (i + 1) + ": " + e.getMessage(), e);
             }
@@ -66,19 +73,53 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
     }
 
     private static EvalQuery parse(JsonNode node, String defaultId) {
-        if (!node.hasNonNull("query")) {
-            throw new IllegalArgumentException("missing \"query\"");
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("each line must be a JSON object");
+        }
+        if (!node.hasNonNull("query") || !node.get("query").isTextual() || node.get("query").asText().isBlank()) {
+            throw new IllegalArgumentException("\"query\" must be a non-empty string");
+        }
+        String id = defaultId;
+        if (node.hasNonNull("id")) {
+            if (!node.get("id").isTextual() && !node.get("id").isIntegralNumber()) {
+                throw new IllegalArgumentException("\"id\" must be a string or integer");
+            }
+            id = node.get("id").asText();
         }
         JsonNode rel = node.get("relevant");
         Map<String, Integer> relevance = new LinkedHashMap<>();
         if (rel != null && rel.isArray()) {
-            rel.forEach(d -> relevance.put(d.asText(), 1));
+            for (JsonNode d : rel) {
+                if (!d.isTextual()) {
+                    throw new IllegalArgumentException("\"relevant\" array entries must be document id strings, got " + d);
+                }
+                relevance.put(d.asText(), 1);
+            }
         } else if (rel != null && rel.isObject()) {
-            rel.fields().forEachRemaining(e -> relevance.put(e.getKey(), e.getValue().asInt()));
+            for (var e = rel.fields(); e.hasNext();) {
+                var entry = e.next();
+                if (!entry.getValue().isIntegralNumber()) {
+                    throw new IllegalArgumentException("relevance grade for '" + entry.getKey()
+                            + "' must be an integer, got " + entry.getValue());
+                }
+                relevance.put(entry.getKey(), entry.getValue().asInt());
+            }
         } else {
             throw new IllegalArgumentException("\"relevant\" must be an array of document ids or an object of id -> grade");
         }
-        return new EvalQuery(node.hasNonNull("id") ? node.get("id").asText() : defaultId,
-                node.get("query").asText(), relevance);
+        return new EvalQuery(id, node.get("query").asText(), relevance);
+    }
+
+    /** Relevant document ids (grade above 0) across all queries that are not in {@code knownDocs}. */
+    public static Set<String> unknownDocuments(List<EvalQuery> queries, Set<String> knownDocs) {
+        Set<String> unknown = new LinkedHashSet<>();
+        for (EvalQuery q : queries) {
+            q.relevance().forEach((doc, grade) -> {
+                if (grade > 0 && !knownDocs.contains(doc)) {
+                    unknown.add(doc);
+                }
+            });
+        }
+        return unknown;
     }
 }

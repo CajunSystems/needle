@@ -24,7 +24,8 @@ public record EvalReport(String label, int queryCount, Map<String, Double> metri
 
     /** Queries with no relevant document anywhere in the evaluated depth: the first place to look. */
     public List<QueryResult> misses() {
-        return queries.stream().filter(q -> q.metrics().getOrDefault(maxHitKey(), 0.0) == 0.0).toList();
+        String key = maxHitKey();
+        return queries.stream().filter(q -> q.metrics().getOrDefault(key, 0.0) == 0.0).toList();
     }
 
     private String maxHitKey() {
@@ -32,9 +33,10 @@ public record EvalReport(String label, int queryCount, Map<String, Double> metri
                 .max(java.util.Comparator.comparingInt(k -> Integer.parseInt(k.substring(4)))).orElse("hit@0");
     }
 
-    public String toJson() {
+    /** Pretty-printed JSON array of the given reports. */
+    public static String toJson(List<EvalReport> reports) {
         try {
-            return JSON.writeValueAsString(this);
+            return JSON.writeValueAsString(reports);
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new IllegalStateException(e);
         }

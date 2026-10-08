@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
@@ -23,6 +24,21 @@ class MainTest {
             System.setOut(original);
         }
         return buf.toString();
+    }
+
+    /** Runs the CLI expecting {@code expectedExit} and returns what it printed to stderr. */
+    private static String runForStderr(int expectedExit, String... args) {
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(err, true));
+        try {
+            run(expectedExit, args);
+        } finally {
+            System.setErr(originalErr);
+        }
+        String msg = err.toString();
+        assertTrue(!msg.contains("\tat "), "no stack trace expected: " + msg);
+        return msg;
     }
 
     @Test
@@ -127,5 +143,80 @@ class MainTest {
         EmbedderOptions o = new EmbedderOptions();
         new CommandLine(o).parseArgs(args);
         return o;
+    }
+
+    private Path smallIndex(Path tmp, String... indexFlags) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "Lucene provides BM25 ranking.");
+        Files.writeString(docs.resolve("b.md"), "Simmer the tomato sauce.");
+        List<String> args = new java.util.ArrayList<>(List.of("index", docs.toString(), "-i", tmp.resolve("idx").toString()));
+        args.addAll(List.of(indexFlags));
+        run(0, args.toArray(String[]::new));
+        return tmp.resolve("idx");
+    }
+
+    private static Path queries(Path tmp, String content) throws Exception {
+        Files.createDirectories(tmp);
+        return Files.writeString(tmp.resolve("q.jsonl"), content);
+    }
+
+    @Test
+    void evalOnALexicalOnlyIndexRunsLexicalAndRefusesMislabelledModes(@TempDir Path tmp) throws Exception {
+        Path idx = smallIndex(tmp, "--embedder", "none");
+        Path q = queries(tmp, "{\"query\": \"BM25\", \"relevant\": [\"a.md\"]}\n");
+
+        // Default embedder flag is 'hashing', but the index has no vectors: default modes must adapt to the index.
+        String out = run(0, "eval", q.toString(), "-i", idx.toString());
+        assertTrue(out.contains("LEXICAL") && !out.contains("HYBRID") && !out.contains("SEMANTIC"), out);
+
+        // HYBRID would silently be LEXICAL here; refuse rather than print a mislabelled column.
+        String err = runForStderr(2, "eval", q.toString(), "-i", idx.toString(), "--modes", "LEXICAL,HYBRID");
+        assertTrue(err.contains("built without vectors"), err);
+
+        // --embedder none on an index that does have vectors is refused the same way.
+        Path full = smallIndex(tmp.resolve("full"));
+        err = runForStderr(2, "eval", q.toString(), "-i", full.toString(), "--embedder", "none", "--modes", "HYBRID");
+        assertTrue(err.contains("--embedder none"), err);
+    }
+
+    @Test
+    void evalFailsOnLabelsThatAreNotInTheIndex(@TempDir Path tmp) throws Exception {
+        Path idx = smallIndex(tmp);
+        Path q = queries(tmp, "{\"query\": \"BM25\", \"relevant\": [\"./docs/a.md\"]}\n");
+
+        String err = runForStderr(2, "eval", q.toString(), "-i", idx.toString());
+        assertTrue(err.contains("./docs/a.md") && err.contains("not in the index") && err.contains("e.g. a.md"), err);
+
+        // --allow-unknown-ids downgrades to a warning and still runs.
+        assertTrue(run(0, "eval", q.toString(), "-i", idx.toString(), "--allow-unknown-ids").contains("recall@1"));
+    }
+
+    @Test
+    void evalInputErrorsAreOneLineNotStackTraces(@TempDir Path tmp) throws Exception {
+        Path idx = smallIndex(tmp);
+        assertTrue(runForStderr(2, "eval", tmp.resolve("typo.jsonl").toString(), "-i", idx.toString())
+                .contains("Cannot read queries file"));
+        Path q = queries(tmp, "{\"query\": \"BM25\", \"relevant\": [\"a.md\"]}\n");
+        assertTrue(runForStderr(2, "eval", q.toString(), "-i", idx.toString(), "--warmup", "-3")
+                .contains("warmupRuns"));
+        Path dup = queries(tmp.resolve("d"), "{\"id\":\"x\",\"query\":\"a\",\"relevant\":[\"a.md\"]}\n"
+                + "{\"id\":\"x\",\"query\":\"b\",\"relevant\":[\"b.md\"]}\n");
+        assertTrue(runForStderr(2, "eval", dup.toString(), "-i", idx.toString()).contains("duplicate id 'x'"));
+    }
+
+    @Test
+    void evalEmbedsEachQueryOnceAndWritesAValidJsonArray(@TempDir Path tmp) throws Exception {
+        Path idx = smallIndex(tmp);
+        Path q = queries(tmp, "{\"id\":\"q1\",\"query\":\"BM25\",\"relevant\":[\"a.md\"]}\n"
+                + "{\"id\":\"q2\",\"query\":\"tomato\",\"relevant\":[\"b.md\"]}\n");
+        Path json = tmp.resolve("r.json");
+
+        String out = run(0, "eval", q.toString(), "-i", idx.toString(), "--json", json.toString());
+        assertTrue(out.contains("SEMANTIC") && out.contains("excluded from latency"), out);
+        assertTrue(out.contains("fewer than 20 queries"), out);
+
+        var tree = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json.toFile());
+        assertTrue(tree.isArray() && tree.size() == 3, "one report per default mode: " + tree);
+        assertEquals("LEXICAL", tree.get(0).get("label").asText());
     }
 }

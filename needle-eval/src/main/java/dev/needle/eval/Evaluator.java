@@ -15,7 +15,8 @@ import java.util.Set;
 /**
  * Runs labelled queries through any search function and reports recall, nDCG, MRR and latency.
  * Judgments are per document, so chunk hits are collapsed to their document (first, i.e. best,
- * occurrence wins) before scoring.
+ * occurrence wins) before scoring. Latency is measured on a normal top-k query ({@code k} = the
+ * largest cut-off), not on the deeper retrieval used to find enough distinct documents.
  */
 public final class Evaluator {
 
@@ -25,8 +26,9 @@ public final class Evaluator {
         SearchResult search(SearchRequest request);
     }
 
-    /** Over-fetch factor so several chunks of one document cannot crowd out other documents. */
-    private static final int CHUNK_OVERFETCH = 5;
+    /** When chunks of a few documents crowd the page, fetch this many times more and retry. */
+    private static final int DEEPEN_FACTOR = 4;
+    private static final int MAX_FETCH = 1000;
 
     private final List<Integer> ks;
     private final int warmupRuns;
@@ -36,8 +38,14 @@ public final class Evaluator {
         this(ks, 0);
     }
 
-    /** @param warmupRuns untimed passes over the queries first, so JIT and caches don't skew latency */
+    /**
+     * @param warmupRuns untimed passes over the queries before measuring, so JIT, class loading and page
+     *                   cache don't inflate the first configuration measured. Applied per {@link #run}.
+     */
     public Evaluator(List<Integer> ks, int warmupRuns) {
+        if (warmupRuns < 0) {
+            throw new IllegalArgumentException("warmupRuns must be >= 0");
+        }
         if (ks.isEmpty() || ks.stream().anyMatch(k -> k < 1)) {
             throw new IllegalArgumentException("ks must be non-empty positive integers");
         }
@@ -57,12 +65,21 @@ public final class Evaluator {
         List<EvalReport.QueryResult> results = new ArrayList<>();
         List<Double> latencies = new ArrayList<>();
         for (EvalQuery q : queries) {
+            // Time exactly what a user running top-k = maxK would run.
             long start = System.nanoTime();
             SearchResult result = searcher.search(request(q, maxK, mode));
             double ms = (System.nanoTime() - start) / 1e6;
             latencies.add(ms);
 
+            // Chunk hits collapse to documents; if too few distinct documents came back, look deeper
+            // (untimed) so recall@k is not lowered just because a few documents have many matching chunks.
+            int requested = maxK;
             List<String> ranked = distinctDocs(result, maxK);
+            while (ranked.size() < maxK && result.hits().size() >= requested && requested < MAX_FETCH) {
+                requested = Math.min(MAX_FETCH, requested * DEEPEN_FACTOR);
+                result = searcher.search(request(q, requested, mode));
+                ranked = distinctDocs(result, maxK);
+            }
             results.add(new EvalReport.QueryResult(q.id(), q.query(), ranked, score(ranked, q), ms));
         }
 
@@ -75,8 +92,8 @@ public final class Evaluator {
                 results);
     }
 
-    private SearchRequest request(EvalQuery q, int maxK, SearchMode mode) {
-        return SearchRequest.of(q.query()).withTopK(maxK * CHUNK_OVERFETCH).withMode(mode);
+    private SearchRequest request(EvalQuery q, int topK, SearchMode mode) {
+        return SearchRequest.of(q.query()).withTopK(topK).withMode(mode);
     }
 
     private static List<String> distinctDocs(SearchResult result, int limit) {
