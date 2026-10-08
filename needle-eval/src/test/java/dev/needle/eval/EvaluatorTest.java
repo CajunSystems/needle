@@ -167,7 +167,15 @@ class EvaluatorTest {
     void missingFileIsAnArgumentErrorNotAnIoCrash(@TempDir Path dir) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> EvalQuery.loadJsonl(dir.resolve("typo.jsonl")));
-        assertTrue(e.getMessage().startsWith("Cannot read queries file"), e.getMessage());
+        assertEquals("Queries file not found: " + dir.resolve("typo.jsonl"), e.getMessage());
+    }
+
+    @Test
+    void otherReadErrorsKeepTheirDetail(@TempDir Path dir) {
+        // A directory exists but cannot be read as a file.
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> EvalQuery.loadJsonl(dir));
+        assertTrue(e.getMessage().startsWith("Cannot read queries file " + dir + ": "), e.getMessage());
+        assertTrue(!e.getMessage().contains("java.io"), e.getMessage());
     }
 
     @Test

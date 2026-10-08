@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,8 +47,11 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
         List<String> lines;
         try {
             lines = Files.readAllLines(file);
+        } catch (NoSuchFileException e) {
+            throw new IllegalArgumentException("Queries file not found: " + file, e);
         } catch (IOException e) {
-            throw new IllegalArgumentException("Cannot read queries file " + file + ": " + e, e);
+            // For NoSuchFileException the message is just the path, so only other errors add detail.
+            throw new IllegalArgumentException("Cannot read queries file " + file + ": " + e.getMessage(), e);
         }
         List<EvalQuery> queries = new ArrayList<>();
         Set<String> ids = new HashSet<>();

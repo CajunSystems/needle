@@ -195,7 +195,7 @@ class MainTest {
     void evalInputErrorsAreOneLineNotStackTraces(@TempDir Path tmp) throws Exception {
         Path idx = smallIndex(tmp);
         assertTrue(runForStderr(2, "eval", tmp.resolve("typo.jsonl").toString(), "-i", idx.toString())
-                .contains("Cannot read queries file"));
+                .startsWith("Queries file not found: "));
         Path q = queries(tmp, "{\"query\": \"BM25\", \"relevant\": [\"a.md\"]}\n");
         assertTrue(runForStderr(2, "eval", q.toString(), "-i", idx.toString(), "--warmup", "-3")
                 .contains("warmupRuns"));
