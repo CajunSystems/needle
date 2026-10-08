@@ -5,7 +5,7 @@ import picocli.CommandLine.Command;
 
 @Command(name = "needle", mixinStandardHelpOptions = true, version = "needle 0.1.0",
         description = "Hybrid (BM25 + vector) search over your documents.",
-        subcommands = {IndexCommand.class, QueryCommand.class})
+        subcommands = {IndexCommand.class, QueryCommand.class, EvalCommand.class})
 public final class Main implements Runnable {
 
     public static void main(String[] args) {

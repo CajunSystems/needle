@@ -56,10 +56,33 @@ add `--prune` to also remove documents that no longer exist on disk (only for an
 source). `query` opens the index read-only, so it never blocks on, or conflicts with, a running `index`.
 OpenAI `text-embedding-3-*` models default to `--embed-dims 1024` to fit Lucene's limit.
 
+## Measuring quality
+
+Label some queries with the documents that should answer them (document id = the path `needle query` prints),
+then compare modes on your own data:
+
+```jsonl
+{"id": "q1", "query": "rotate api keys", "relevant": ["security/keys.md"]}
+{"id": "q2", "query": "ERR_4521", "relevant": {"runbooks/disk.md": 2, "faq.md": 1}}
+```
+
+```bash
+needle eval queries.jsonl --show-misses --json report.json   # use the same embedder flags as `index`
+```
+
+This prints recall@k, nDCG@k, MRR@k and p50/p95 latency side by side for LEXICAL, plus SEMANTIC and HYBRID
+when the index has vectors (modes that cannot really run are refused rather than silently falling back).
+Labels are checked against the index first, so a wrong path fails loudly instead of scoring 0. Latency is
+measured on a normal top-k query after a per-mode warm-up (`--warmup`, default 1) and excludes query
+embedding, which is done once per query up front and reported separately.
+Judgments are per document (chunk hits are collapsed to their document). From Java, `Evaluator.run(label,
+needle::search, queries, mode)` works with any search function. Use it before and after every change.
+A handful of queries is a smoke test; tens to hundreds of realistic queries are needed to trust differences.
+
 ## Modules
 
 `needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, `Needle` facade) · `needle-ingest`
-(sources) · `needle-embed` (embedders) · `needle-cli`.
+(sources) · `needle-embed` (embedders) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits (M1)
 

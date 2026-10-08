@@ -16,6 +16,7 @@
     <module>needle-core</module>
     <module>needle-ingest</module>
     <module>needle-embed</module>
+    <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
 
@@ -48,6 +49,11 @@
       <dependency>
         <groupId>dev.needle</groupId>
         <artifactId>needle-embed</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.needle</groupId>
+        <artifactId>needle-eval</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
