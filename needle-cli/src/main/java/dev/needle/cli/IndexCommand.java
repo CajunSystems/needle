@@ -68,12 +68,9 @@ final class IndexCommand implements Callable<Integer> {
             if (prune && seen.isEmpty()) {
                 System.err.println("No documents found under " + source + "; skipping --prune to avoid emptying the index.");
             } else if (prune) {
-                for (String id : needle.documentIds()) {
-                    if (!seen.contains(id)) {
-                        needle.delete(id);
-                        pruned++;
-                    }
-                }
+                List<String> stale = needle.documentIds().stream().filter(id -> !seen.contains(id)).toList();
+                needle.deleteAll(stale);
+                pruned = stale.size();
             }
             System.out.printf("Indexed %d documents -> %d chunks in %s%s%n", seen.size(), needle.chunkCount(),
                     options.indexDir, prune ? " (pruned " + pruned + ")" : "");

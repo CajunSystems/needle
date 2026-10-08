@@ -97,8 +97,13 @@ public final class Needle implements Closeable {
     }
 
     public void delete(String documentId) {
+        deleteAll(List.of(documentId));
+    }
+
+    /** Deletes several documents with a single commit. */
+    public void deleteAll(Collection<String> documentIds) {
         requireWritable();
-        index.deleteDocument(documentId);
+        documentIds.forEach(index::deleteDocument);
         index.commit();
     }
 
@@ -134,7 +139,14 @@ public final class Needle implements Closeable {
         }
         if (mode != SearchMode.LEXICAL) {
             long t = System.nanoTime();
-            List<Hit> hits = index.searchVector(embedder.embedQuery(request.query()), pool, request.filters());
+            float[] queryVector = embedder.embedQuery(request.query());
+            if (queryVector.length != index.vectorDimensions()) {
+                // Most often: query used a different embedder/--embed-dims than indexing did.
+                throw new IllegalStateException("Index was built with " + index.vectorDimensions()
+                        + "-dimensional vectors but the configured embedder produces " + queryVector.length
+                        + ". Use the same embedder as when indexing, or re-index into a fresh directory.");
+            }
+            List<Hit> hits = index.searchVector(queryVector, pool, request.filters());
             lists.put("semantic", hits);
             stages.add(stage("semantic", t, hits.size()));
         }

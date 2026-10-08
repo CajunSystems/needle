@@ -40,6 +40,26 @@ class MainTest {
     }
 
     @Test
+    void queryWithADifferentEmbedderSizeFailsCleanlyWithoutAStackTrace(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "hello world");
+        String index = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", index, "--embed-dims", "128");
+
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(err, true));
+        try {
+            run(2, "query", "hello", "-i", index); // default hashing embedder = 256 dims
+        } finally {
+            System.setErr(originalErr);
+        }
+        String msg = err.toString();
+        assertTrue(msg.contains("built with 128-dimensional") && msg.contains("produces 256"), msg);
+        assertTrue(!msg.contains("\tat "), "no stack trace expected: " + msg);
+    }
+
+    @Test
     void queryWithoutIndexFailsCleanly(@TempDir Path tmp) {
         run(2, "query", "anything", "-i", tmp.resolve("missing").toString());
     }

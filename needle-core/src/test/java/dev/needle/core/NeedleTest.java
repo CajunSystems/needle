@@ -215,6 +215,35 @@ class NeedleTest {
         assertEquals(2, calls[0], "100 chunks should be embedded in 2 batches of up to 64, not 100 calls");
     }
 
+    @Test
+    void queryWithWrongEmbedderSizeExplainsTheMismatch(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        dev.needle.api.spi.Embedder wider = new dev.needle.api.spi.Embedder() {
+            public int dimensions() { return 8; }
+            public float[] embedQuery(String q) { return new float[8]; }
+            public List<float[]> embedDocuments(List<String> t) { return List.of(); }
+        };
+        try (Needle n = Needle.builder().indexDir(dir).embedder(wider).readOnly(true).build()) {
+            for (SearchMode mode : new SearchMode[] {SearchMode.HYBRID, SearchMode.SEMANTIC}) {
+                IllegalStateException e = assertThrows(IllegalStateException.class,
+                        () -> n.search(SearchRequest.of("car").withMode(mode)));
+                assertTrue(e.getMessage().contains("built with 4-dimensional")
+                        && e.getMessage().contains("produces 8"), e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void deleteAllRemovesSeveralDocuments() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            n.deleteAll(List.of("cars", "cats"));
+            assertEquals(java.util.Set.of("errors", "rechnung"), n.documentIds());
+        }
+    }
+
     private static List<String> fileNames(Path dir) throws java.io.IOException {
         try (var files = java.nio.file.Files.list(dir)) {
             return files.map(p -> p.getFileName().toString()).filter(n -> !n.equals("write.lock")).sorted().toList();

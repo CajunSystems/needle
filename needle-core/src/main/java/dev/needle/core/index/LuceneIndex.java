@@ -162,6 +162,11 @@ public final class LuceneIndex implements Closeable {
         return writer;
     }
 
+    /** Vector size this index was built with; 0 for a lexical-only index. */
+    public int vectorDimensions() {
+        return vectorDims;
+    }
+
     public boolean hasVectors() {
         return vectorDims > 0;
     }
