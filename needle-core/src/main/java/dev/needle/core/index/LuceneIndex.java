@@ -1,0 +1,368 @@
+package dev.needle.core.index;
+
+import dev.needle.api.model.Chunk;
+import dev.needle.api.model.Hit;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.analysis.TokenStream;
+import org.apache.lucene.analysis.standard.StandardAnalyzer;
+import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
+import org.apache.lucene.document.Document;
+import org.apache.lucene.document.Field;
+import org.apache.lucene.document.KnnFloatVectorField;
+import org.apache.lucene.document.StoredField;
+import org.apache.lucene.document.StringField;
+import org.apache.lucene.document.TextField;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexWriter;
+import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.MultiTerms;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.index.Terms;
+import org.apache.lucene.index.TermsEnum;
+import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.KnnFloatVectorQuery;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.ScoreDoc;
+import org.apache.lucene.search.SearcherManager;
+import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.store.ByteBuffersDirectory;
+import org.apache.lucene.store.Directory;
+import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.IOUtils;
+
+/**
+ * One Lucene index holding BM25 postings and an HNSW vector field side by side, so both
+ * retrievers see the same chunks, the same deletes and the same metadata filters.
+ */
+public final class LuceneIndex implements Closeable {
+
+    /** Lucene's HNSW format rejects larger vectors. */
+    public static final int MAX_VECTOR_DIMENSIONS = 1024;
+
+    private static final String F_ID = "id";
+    private static final String F_DOC_ID = "docId";
+    private static final String F_ORDINAL = "ordinal";
+    private static final String F_TEXT = "text";
+    private static final String F_VECTOR = "vector";
+    private static final String META_PREFIX = "m.";
+    private static final String COMMIT_DIMS = "needle.vectorDims";
+    private static final int MAX_QUERY_TERMS = 64;
+
+    private final Directory directory;
+    private final Analyzer analyzer;
+    private final IndexWriter writer; // null when opened read-only
+    private final SearcherManager searchers;
+    private final int vectorDims;
+
+    /**
+     * Opens (or creates) a writable index.
+     *
+     * @param path       index directory, or {@code null} for an in-memory index
+     * @param vectorDims embedding dimensionality, or 0 for a lexical-only index
+     */
+    public LuceneIndex(Path path, int vectorDims) {
+        this(path, vectorDims, new StandardAnalyzer());
+    }
+
+    public LuceneIndex(Path path, int vectorDims, Analyzer analyzer) {
+        if (vectorDims < 0 || vectorDims > MAX_VECTOR_DIMENSIONS) {
+            throw new IllegalArgumentException("vector dimensions must be in [0, " + MAX_VECTOR_DIMENSIONS
+                    + "] (Lucene HNSW limit); use a smaller embedding size, got " + vectorDims);
+        }
+        this.vectorDims = vectorDims;
+        this.analyzer = analyzer;
+        Directory dir = null;
+        IndexWriter w = null;
+        SearcherManager sm = null;
+        try {
+            dir = path == null ? new ByteBuffersDirectory() : FSDirectory.open(path);
+            w = new IndexWriter(dir, new IndexWriterConfig(analyzer));
+            checkDimensions(w);
+            sm = new SearcherManager(w, null);
+        } catch (IOException e) {
+            // Release write.lock so the caller can retry (e.g. after fixing a dimension mismatch).
+            IOUtils.closeWhileHandlingException(sm, w, dir);
+            throw new UncheckedIOException(e);
+        } catch (RuntimeException e) {
+            IOUtils.closeWhileHandlingException(sm, w, dir);
+            throw e;
+        }
+        this.directory = dir;
+        this.writer = w;
+        this.searchers = sm;
+    }
+
+    private LuceneIndex(Directory directory, SearcherManager searchers, int vectorDims, Analyzer analyzer) {
+        this.directory = directory;
+        this.writer = null;
+        this.searchers = searchers;
+        this.vectorDims = vectorDims;
+        this.analyzer = analyzer;
+    }
+
+    /**
+     * Opens an existing index for searching only. Takes no write lock, writes nothing, and reads the
+     * vector dimensionality from the index, so any number of readers can run alongside one writer.
+     */
+    public static LuceneIndex openReadOnly(Path path) {
+        Directory dir = null;
+        DirectoryReader reader = null;
+        try {
+            dir = FSDirectory.open(path);
+            if (!DirectoryReader.indexExists(dir)) {
+                IOUtils.closeWhileHandlingException(dir);
+                throw new IllegalStateException("No index found at " + path);
+            }
+            reader = DirectoryReader.open(dir);
+            String dims = reader.getIndexCommit().getUserData().get(COMMIT_DIMS);
+            SearcherManager sm = new SearcherManager(reader, null);
+            return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), new StandardAnalyzer());
+        } catch (IOException e) {
+            IOUtils.closeWhileHandlingException(reader, dir);
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Records the vector size in the commit, and rejects an index built with a different size. */
+    private void checkDimensions(IndexWriter w) {
+        Map<String, String> commitData = new HashMap<>();
+        for (Map.Entry<String, String> e : w.getLiveCommitData()) {
+            commitData.put(e.getKey(), e.getValue());
+        }
+        String existing = commitData.get(COMMIT_DIMS);
+        if (existing == null) {
+            commitData.put(COMMIT_DIMS, Integer.toString(vectorDims));
+            w.setLiveCommitData(commitData.entrySet());
+        } else if (Integer.parseInt(existing) != vectorDims) {
+            throw new IllegalStateException("Index was built with " + existing + "-dimensional vectors but the "
+                    + "configured embedder produces " + vectorDims + ". Re-index into a fresh directory.");
+        }
+        // Matching dimensions: write nothing, so merely opening an index never creates a new commit.
+    }
+
+    private IndexWriter requireWriter() {
+        if (writer == null) {
+            throw new IllegalStateException("index was opened read-only");
+        }
+        return writer;
+    }
+
+    /** Vector size this index was built with; 0 for a lexical-only index. */
+    public int vectorDimensions() {
+        return vectorDims;
+    }
+
+    public boolean hasVectors() {
+        return vectorDims > 0;
+    }
+
+    /** Replaces every chunk of {@code docId}. {@code vectors} may be null for a lexical-only index. */
+    public void replaceDocument(String docId, List<Chunk> chunks, List<float[]> vectors) {
+        if (vectors != null && vectors.size() != chunks.size()) {
+            throw new IllegalArgumentException("one vector per chunk required");
+        }
+        if (vectors == null && hasVectors() && !chunks.isEmpty()) {
+            throw new IllegalArgumentException("index has vectors; chunks must be embedded");
+        }
+        IndexWriter w = requireWriter();
+        try {
+            if (chunks.isEmpty()) {
+                w.deleteDocuments(new Term(F_DOC_ID, docId));
+                return;
+            }
+            List<Document> docs = new ArrayList<>(chunks.size());
+            for (int i = 0; i < chunks.size(); i++) {
+                docs.add(toLucene(chunks.get(i), vectors == null ? null : vectors.get(i)));
+            }
+            // Atomic delete-then-add: a refresh never sees the document with zero chunks.
+            w.updateDocuments(new Term(F_DOC_ID, docId), docs);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public void deleteDocument(String docId) {
+        try {
+            requireWriter().deleteDocuments(new Term(F_DOC_ID, docId));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Durably commits and makes all writes visible to searches. */
+    public void commit() {
+        try {
+            requireWriter().commit();
+            searchers.maybeRefreshBlocking();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Ids of all indexed documents (not chunks). */
+    public Set<String> documentIds() {
+        return withSearcher(searcher -> {
+            try {
+                Set<String> ids = new LinkedHashSet<>();
+                Terms terms = MultiTerms.getTerms(searcher.getIndexReader(), F_DOC_ID);
+                if (terms != null) {
+                    TermsEnum te = terms.iterator();
+                    for (BytesRef ref = te.next(); ref != null; ref = te.next()) {
+                        ids.add(ref.utf8ToString());
+                    }
+                }
+                return ids;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    public int chunkCount() {
+        return withSearcher(s -> s.getIndexReader().numDocs());
+    }
+
+    /** BM25 over the chunk text. The query is analysed, never parsed, so user input cannot break it. */
+    public List<Hit> searchLexical(String text, int k, Map<String, String> filters) {
+        Set<String> terms = analyze(text);
+        if (terms.isEmpty()) {
+            return List.of();
+        }
+        BooleanQuery.Builder match = new BooleanQuery.Builder();
+        for (String term : terms) {
+            match.add(new TermQuery(new Term(F_TEXT, term)), BooleanClause.Occur.SHOULD);
+        }
+        Query filter = filterQuery(filters);
+        Query query = match.build();
+        if (filter != null) {
+            query = new BooleanQuery.Builder()
+                    .add(query, BooleanClause.Occur.MUST)
+                    .add(filter, BooleanClause.Occur.FILTER)
+                    .build();
+        }
+        return run(query, k);
+    }
+
+    /** Approximate nearest neighbours by cosine similarity. */
+    public List<Hit> searchVector(float[] vector, int k, Map<String, String> filters) {
+        if (!hasVectors()) {
+            throw new IllegalStateException("index has no vector field");
+        }
+        if (vector.length != vectorDims) {
+            throw new IllegalArgumentException("expected " + vectorDims + " dimensions, got " + vector.length);
+        }
+        return run(new KnnFloatVectorQuery(F_VECTOR, vector, k, filterQuery(filters)), k);
+    }
+
+    private List<Hit> run(Query query, int k) {
+        return withSearcher(searcher -> {
+            try {
+                TopDocs top = searcher.search(query, k);
+                List<Hit> hits = new ArrayList<>(top.scoreDocs.length);
+                for (ScoreDoc sd : top.scoreDocs) {
+                    hits.add(new Hit(fromLucene(searcher.storedFields().document(sd.doc)), sd.score, Map.of()));
+                }
+                return hits;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    private <T> T withSearcher(java.util.function.Function<IndexSearcher, T> fn) {
+        IndexSearcher searcher;
+        try {
+            searcher = searchers.acquire();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        try {
+            return fn.apply(searcher);
+        } finally {
+            try {
+                searchers.release(searcher);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
+
+    private static Query filterQuery(Map<String, String> filters) {
+        if (filters.isEmpty()) {
+            return null;
+        }
+        BooleanQuery.Builder b = new BooleanQuery.Builder();
+        filters.forEach((key, value) ->
+                b.add(new TermQuery(new Term(META_PREFIX + key, value)), BooleanClause.Occur.FILTER));
+        return b.build();
+    }
+
+    private Set<String> analyze(String text) {
+        Set<String> terms = new LinkedHashSet<>();
+        try (TokenStream ts = analyzer.tokenStream(F_TEXT, text)) {
+            CharTermAttribute attr = ts.addAttribute(CharTermAttribute.class);
+            ts.reset();
+            while (ts.incrementToken() && terms.size() < MAX_QUERY_TERMS) {
+                terms.add(attr.toString());
+            }
+            ts.end();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return terms;
+    }
+
+    private Document toLucene(Chunk chunk, float[] vector) {
+        Document d = new Document();
+        d.add(new StringField(F_ID, chunk.id(), Field.Store.YES));
+        d.add(new StringField(F_DOC_ID, chunk.docId(), Field.Store.YES));
+        d.add(new StoredField(F_ORDINAL, chunk.ordinal()));
+        d.add(new TextField(F_TEXT, chunk.text(), Field.Store.YES));
+        chunk.metadata().forEach((k, v) -> d.add(new StringField(META_PREFIX + k, v, Field.Store.YES)));
+        if (vector != null) {
+            d.add(new KnnFloatVectorField(F_VECTOR, vector, VectorSimilarityFunction.COSINE));
+        }
+        return d;
+    }
+
+    private static Chunk fromLucene(Document d) {
+        Map<String, String> metadata = new HashMap<>();
+        d.getFields().stream()
+                .filter(f -> f.name().startsWith(META_PREFIX))
+                .forEach(f -> metadata.put(f.name().substring(META_PREFIX.length()), f.stringValue()));
+        return new Chunk(
+                d.get(F_ID),
+                d.get(F_DOC_ID),
+                d.getField(F_ORDINAL).numericValue().intValue(),
+                d.get(F_TEXT),
+                metadata);
+    }
+
+    @Override
+    public void close() {
+        try {
+            searchers.close();
+            if (writer != null) {
+                writer.close();
+            }
+            directory.close();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

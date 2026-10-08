@@ -1,0 +1,252 @@
+package dev.needle.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.needle.api.model.Document;
+import dev.needle.api.model.Hit;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.model.SearchResult;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class NeedleTest {
+
+    private static final List<Document> CORPUS = List.of(
+            new Document("cars", "The automobile industry builds a car every minute.", Map.of("lang", "en")),
+            new Document("cats", "A kitten is a young cat that likes to sleep.", Map.of("lang", "en")),
+            new Document("errors", "Failure code ERR_4521 means the disk is full.", Map.of("lang", "en")),
+            new Document("rechnung", "Die Rechnung wurde per Post verschickt.", Map.of("lang", "de")));
+
+    private static Needle newNeedle() {
+        return Needle.builder().embedder(new ConceptEmbedder()).build();
+    }
+
+    private static List<String> docIds(SearchResult r) {
+        return r.hits().stream().map(h -> h.chunk().docId()).toList();
+    }
+
+    @Test
+    void lexicalFindsExactTokensThatEmbeddingsMiss() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            SearchResult r = n.search(SearchRequest.of("ERR_4521").withMode(SearchMode.LEXICAL));
+            assertEquals("errors", docIds(r).get(0));
+        }
+    }
+
+    @Test
+    void semanticFindsSynonymsThatBm25Misses() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            // "vehicle" never appears in the corpus, so BM25 alone finds nothing...
+            assertTrue(n.search(SearchRequest.of("vehicle").withMode(SearchMode.LEXICAL)).hits().isEmpty());
+            // ...but the semantic retriever links it to "car"/"automobile".
+            assertEquals("cars", docIds(n.search(SearchRequest.of("vehicle").withMode(SearchMode.SEMANTIC))).get(0));
+        }
+    }
+
+    @Test
+    void hybridCombinesBothAndExplainsWhy() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            SearchResult r = n.search("vehicle ERR_4521");
+            List<String> ids = docIds(r);
+            assertTrue(ids.contains("cars"), "semantic hit expected: " + ids);
+            assertTrue(ids.contains("errors"), "lexical hit expected: " + ids);
+
+            Hit errors = r.hits().stream().filter(h -> h.chunk().docId().equals("errors")).findFirst().orElseThrow();
+            assertTrue(errors.stageRanks().containsKey("lexical"));
+            assertEquals(List.of("lexical", "semantic", "fusion", "rerank"),
+                    r.trace().stages().stream().map(s -> s.name()).toList());
+        }
+    }
+
+    @Test
+    void metadataFiltersApplyToBothRetrievers() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            for (SearchMode mode : SearchMode.values()) {
+                SearchResult r = n.search(SearchRequest.of("invoice Rechnung bill")
+                        .withMode(mode).withFilters(Map.of("lang", "de")));
+                assertFalse(r.hits().isEmpty(), mode.toString());
+                assertTrue(docIds(r).stream().allMatch("rechnung"::equals), mode + " -> " + docIds(r));
+            }
+        }
+    }
+
+    @Test
+    void reindexingReplacesAndDeleteRemoves() {
+        try (Needle n = newNeedle()) {
+            n.index(new Document("doc", "first version about zebras"));
+            n.index(new Document("doc", "second version about giraffes"));
+            assertEquals(1, n.chunkCount());
+            assertTrue(n.search(SearchRequest.of("zebras").withMode(SearchMode.LEXICAL)).hits().isEmpty());
+            assertEquals("doc", docIds(n.search(SearchRequest.of("giraffes").withMode(SearchMode.LEXICAL))).get(0));
+
+            n.delete("doc");
+            assertEquals(0, n.chunkCount());
+            assertTrue(n.search("giraffes").hits().isEmpty());
+        }
+    }
+
+    @Test
+    void lexicalOnlyWithoutEmbedder() {
+        try (Needle n = Needle.builder().build()) {
+            n.indexAll(CORPUS);
+            assertEquals("cats", docIds(n.search("kitten")).get(0)); // HYBRID degrades to LEXICAL
+            assertThrows(IllegalStateException.class,
+                    () -> n.search(SearchRequest.of("kitten").withMode(SearchMode.SEMANTIC)));
+        }
+    }
+
+    @Test
+    void userInputCannotBreakTheQuery() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            n.search("AND OR (( \"unbalanced [ :: * ? ~ \\");
+            n.search("   ");
+        }
+    }
+
+    @Test
+    void persistsAcrossReopenAndRejectsDimensionChange(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            assertEquals(4, n.chunkCount());
+            assertEquals("cars", docIds(n.search("automobile")).get(0));
+        }
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> Needle.builder()
+                .indexDir(dir).embedder(new dev.needle.api.spi.Embedder() {
+                    public int dimensions() { return 8; }
+                    public float[] embedQuery(String q) { return new float[8]; }
+                    public List<float[]> embedDocuments(List<String> t) { return List.of(); }
+                }).build());
+        assertTrue(e.getMessage().contains("4-dimensional"), e.getMessage());
+
+        // The failed open must release write.lock so a corrected retry succeeds.
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            assertEquals(4, n.chunkCount());
+        }
+    }
+
+    @Test
+    void readOnlyOpenNeedsNoLockWritesNothingAndRunsAlongsideAWriter(@TempDir Path dir) throws Exception {
+        try (Needle writer = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            writer.indexAll(CORPUS);
+            List<String> before = fileNames(dir);
+
+            // A writer holds write.lock; readers must still open, and must not touch the index.
+            try (Needle reader = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).readOnly(true).build()) {
+                assertEquals("cars", docIds(reader.search("automobile")).get(0));
+                assertThrows(IllegalStateException.class, () -> reader.index(new Document("x", "y")));
+                assertThrows(IllegalStateException.class, () -> reader.delete("cars"));
+            }
+            assertEquals(before, fileNames(dir));
+        }
+        // Read-only opens after the writer closed must not create a new commit either.
+        List<String> closed = fileNames(dir);
+        try (Needle reader = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).readOnly(true).build()) {
+            reader.search("kitten");
+        }
+        assertEquals(closed, fileNames(dir));
+    }
+
+    @Test
+    void readOnlyDoesNotAskTheEmbedderForDimensions(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        dev.needle.api.spi.Embedder noProbe = new ConceptEmbedder() {
+            @Override
+            public int dimensions() {
+                throw new AssertionError("dimensions() must not be called when opening read-only");
+            }
+        };
+        try (Needle n = Needle.builder().indexDir(dir).embedder(noProbe).readOnly(true).build()) {
+            assertEquals("cars", docIds(n.search("vehicle")).get(0));
+        }
+    }
+
+    @Test
+    void readOnlyOnMissingIndexFailsClearly(@TempDir Path dir) {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> Needle.builder().indexDir(dir).readOnly(true).build());
+        assertTrue(e.getMessage().contains("No index"), e.getMessage());
+    }
+
+    @Test
+    void reindexingToEmptyTextRemovesTheDocument() {
+        try (Needle n = newNeedle()) {
+            n.index(new Document("doc", "something searchable"));
+            n.index(new Document("doc", "   "));
+            assertEquals(0, n.chunkCount());
+            assertTrue(n.documentIds().isEmpty());
+        }
+    }
+
+    @Test
+    void embeddingBatchesSpanDocuments() {
+        int[] calls = {0};
+        ConceptEmbedder counting = new ConceptEmbedder() {
+            @Override
+            public List<float[]> embedDocuments(List<String> texts) {
+                calls[0]++;
+                return super.embedDocuments(texts);
+            }
+        };
+        List<Document> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            many.add(new Document("d" + i, "tiny doc " + i));
+        }
+        try (Needle n = Needle.builder().embedder(counting).build()) {
+            n.indexAll(many);
+            assertEquals(100, n.chunkCount());
+            assertEquals(100, n.documentIds().size());
+        }
+        assertEquals(2, calls[0], "100 chunks should be embedded in 2 batches of up to 64, not 100 calls");
+    }
+
+    @Test
+    void queryWithWrongEmbedderSizeExplainsTheMismatch(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        dev.needle.api.spi.Embedder wider = new dev.needle.api.spi.Embedder() {
+            public int dimensions() { return 8; }
+            public float[] embedQuery(String q) { return new float[8]; }
+            public List<float[]> embedDocuments(List<String> t) { return List.of(); }
+        };
+        try (Needle n = Needle.builder().indexDir(dir).embedder(wider).readOnly(true).build()) {
+            for (SearchMode mode : new SearchMode[] {SearchMode.HYBRID, SearchMode.SEMANTIC}) {
+                IllegalStateException e = assertThrows(IllegalStateException.class,
+                        () -> n.search(SearchRequest.of("car").withMode(mode)));
+                assertTrue(e.getMessage().contains("built with 4-dimensional")
+                        && e.getMessage().contains("produces 8"), e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void deleteAllRemovesSeveralDocuments() {
+        try (Needle n = newNeedle()) {
+            n.indexAll(CORPUS);
+            n.deleteAll(List.of("cars", "cats"));
+            assertEquals(java.util.Set.of("errors", "rechnung"), n.documentIds());
+        }
+    }
+
+    private static List<String> fileNames(Path dir) throws java.io.IOException {
+        try (var files = java.nio.file.Files.list(dir)) {
+            return files.map(p -> p.getFileName().toString()).filter(n -> !n.equals("write.lock")).sorted().toList();
+        }
+    }
+}

@@ -1,0 +1,78 @@
+package dev.needle.cli;
+
+import dev.needle.api.model.Hit;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.model.SearchResult;
+import dev.needle.core.Needle;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import picocli.CommandLine.Command;
+import picocli.CommandLine.Mixin;
+import picocli.CommandLine.Option;
+import picocli.CommandLine.Parameters;
+
+@Command(name = "query", mixinStandardHelpOptions = true, description = "Search an index.")
+final class QueryCommand implements Callable<Integer> {
+
+    @Parameters(index = "0", description = "Query text")
+    String query;
+
+    @Option(names = {"-k", "--top"}, defaultValue = "5", description = "Number of results (default: ${DEFAULT-VALUE})")
+    int topK;
+
+    @Option(names = "--mode", defaultValue = "HYBRID", description = "HYBRID, LEXICAL or SEMANTIC (default: ${DEFAULT-VALUE})")
+    SearchMode mode;
+
+    @Option(names = {"-f", "--filter"}, description = "Metadata filter key=value, repeatable, e.g. -f filename=a.md")
+    Map<String, String> filters = new LinkedHashMap<>();
+
+    @Option(names = "--explain", description = "Show per-stage ranks and timings")
+    boolean explain;
+
+    @Mixin
+    EmbedderOptions options;
+
+    @Override
+    public Integer call() {
+        try {
+            return search();
+        } catch (IllegalStateException e) {
+            System.err.println(e.getMessage());
+            return 2;
+        }
+    }
+
+    private int search() {
+        if (!Files.isDirectory(options.indexDir)) {
+            System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
+            return 2;
+        }
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build()).readOnly(true).build()) {
+            SearchResult result =
+                    needle.search(new SearchRequest(query, topK, mode, filters));
+            int i = 1;
+            for (Hit hit : result.hits()) {
+                System.out.printf("%d. %s  (score %.4f%s)%n", i++, hit.chunk().metadata().getOrDefault("path",
+                        hit.chunk().docId()), hit.score(), explain ? ", ranks " + hit.stageRanks() : "");
+                System.out.println("   " + snippet(hit.chunk().text()));
+            }
+            if (result.hits().isEmpty()) {
+                System.out.println("No results.");
+            }
+            if (explain) {
+                System.out.println();
+                result.trace().stages().forEach(s -> System.out.printf("  %-9s %6.1f ms  %d results%n",
+                        s.name(), s.elapsed().toNanos() / 1e6, s.resultCount()));
+            }
+        }
+        return 0;
+    }
+
+    private static String snippet(String text) {
+        String flat = text.replaceAll("\\s+", " ");
+        return flat.length() <= 200 ? flat : flat.substring(0, 197) + "...";
+    }
+}

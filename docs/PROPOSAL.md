@@ -1,0 +1,121 @@
+# Needle: a pluggable hybrid search toolkit
+
+**Status:** M1 implemented (see [Milestone status](#milestone-status)). Everything after M1 is a proposal.
+
+## 1. Goal
+
+A drop-in search library. Add a dependency, point it at your documents, and get modern retrieval:
+**BM25 + dense vectors, fused**, with an optional graph layer and an optional agentic "deep" mode
+for hard queries. Every stage is a replaceable interface.
+
+Non-goals: being a distributed search cluster, a vector database for 100M+ vectors, or a full
+RAG/LLM framework. Needle returns ranked, explainable passages; what you do with them is up to you.
+
+## 2. Design principles
+
+1. **Hybrid by default.** BM25 and vector search fail in different ways (exact identifiers vs.
+   paraphrase). Fusing them with Reciprocal Rank Fusion is the best quality per unit of complexity
+   and needs no tuning.
+2. **Fast path first, agents as escalation.** A normal query is hybrid -> rerank and returns in
+   milliseconds. The slow agentic loop runs only when asked (`deep`) or when confidence is low (`auto`).
+3. **Graph is an add-on, not the core.** Full LLM entity/community extraction is expensive at ingest
+   time and mostly helps multi-hop and corpus-level questions. The default graph is cheap
+   (document -> section -> chunk hierarchy, cross-references, entity co-occurrence); LLM-built
+   knowledge graphs are a plugin that must prove itself in the eval harness.
+4. **Explainable.** Every result carries the rank it had in each retriever, and every query returns a
+   timing trace, so "why did this come back?" is answerable.
+5. **Embedded first.** One Lucene index (postings + HNSW) on local disk. No separate vector DB,
+   search cluster or cache to run.
+6. **Pluggable via small SPIs**, not a framework: plain interfaces, constructor injection, optional
+   `ServiceLoader` discovery.
+
+## 3. Language choice
+
+**Java core; Python and others as clients.**
+
+- Lucene gives production-grade BM25, analyzers, HNSW and filtered kNN in one library; it is the
+  engine under Elasticsearch, OpenSearch and Solr. Python equivalents are wrappers or services.
+- The JVM makes "drop in" literal: a library jar, a CLI, or a container, with no extra moving parts.
+- The ML ecosystem lives in Python, so rerankers/embedders are reached through SPIs (HTTP/gRPC
+  sidecars, ONNX in-process) and a generated Python client wraps the server.
+- Virtual threads (Java 21) suit I/O-heavy agent loops.
+
+## 4. Architecture
+
+```
+Ingest:  Source -> Parser -> Chunker -> Enricher -> Embedder -> IndexWriter
+                                         (entities, links, metadata)
+
+Query:   Query -> Rewriter -> +- BM25 (Lucene)  -+
+                              +- Vector (HNSW)  -+-> Fusion (RRF) -> Graph expand -> Reranker -> Results
+                                                               ^
+                                   Agent loop (deep mode): plan -> retrieve -> judge -> refine
+```
+
+### SPIs (package `dev.needle.api.spi`)
+
+| SPI | Responsibility | Shipped in M1 |
+|---|---|---|
+| `DocumentSource` | Produce documents (filesystem, git, S3, ...) | `FileSystemSource` |
+| `Chunker` | Split documents into passages | `RecursiveChunker` |
+| `Embedder` | Text -> vector (separate query/document paths for prefix-sensitive models) | `HashingEmbedder`, `OpenAiCompatibleEmbedder` |
+| `Fuser` | Merge ranked lists from retrievers | `ReciprocalRankFusion` |
+| `Reranker` | Re-score candidates (cross-encoder, LLM) | no-op default |
+| *Planned:* `Enricher`, `QueryRewriter`, `AgentPolicy`, `IndexStore` | | |
+
+Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarative config is planned.
+
+### Modules
+
+| Module | Responsibility |
+|---|---|
+| `needle-api` | Data model and SPI interfaces. No dependencies. |
+| `needle-core` | `Needle` facade, Lucene index (BM25 + HNSW in one index), RRF, default chunker |
+| `needle-ingest` | Sources and parsers (M1: filesystem text; Tika and connectors later) |
+| `needle-embed` | Embedder implementations |
+| `needle-cli` | `needle index` / `needle query` (shaded runnable jar) |
+| *Planned:* `needle-rerank`, `needle-graph`, `needle-agent`, `needle-eval`, `needle-server`, `needle-py` | |
+
+## 5. Milestones
+
+| | Scope |
+|---|---|
+| **M1 - useful core** | Lucene hybrid index, RRF, recursive chunker, metadata filters, upsert/delete, OpenAI-compatible + offline embedders, CLI, search trace |
+| **M2 - quality** | Reranker SPI + ONNX cross-encoder, **ONNX in-process embedder** (zero-key semantic default), eval harness (recall@k, nDCG, MRR), query rewriting, structure-aware (Markdown/HTML) chunking, Tika parsing |
+| **M3 - graph** | Hierarchy + link graph, neighbour expansion, then optional LLM entity extractor |
+| **M4 - agent** | `fast`/`deep`/`auto` modes, sufficiency judge, budgets, MCP server |
+| **M5 - ecosystem** | REST/gRPC server, Python client + LangChain/LlamaIndex adapters, Spring Boot starter, more connectors |
+
+### Milestone status
+
+M1 is implemented. Deviations from the original plan, with reasons:
+
+- **No ONNX embedder yet (moved to M2).** It needs a tokenizer implementation and a model
+  distribution decision (bundle vs. download), which deserve their own design. Until then, semantic
+  search works with any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, ...), and
+  `HashingEmbedder` gives an offline option that captures *lexical overlap only*, not meaning.
+- **No REST server (moved to M5).** Library-first was the agreed direction; a server is a thin wrapper.
+- **`RecursiveChunker` lives in `needle-core`**, not `needle-ingest`, so the facade has a working
+  default without a module cycle. Further chunkers go in `needle-ingest`.
+- **Vectors are limited to 1024 dimensions.** Lucene's HNSW format rejects larger vectors. Use
+  models that support shortened output (e.g. OpenAI v3 `dimensions`) or smaller models. An
+  `IndexStore` SPI is the planned escape hatch for other engines.
+
+## 6. Quality bar
+
+- Zero-config trial: `needle index ./docs` then `needle query "..."` works with no keys (BM25 +
+  hashing embedder); real semantics need an embedder, which M2's ONNX default will remove.
+- Latency target for `fast` mode: p95 < 200 ms on ~1M chunks, single node (to be measured with the
+  M2 eval/benchmark harness; **not yet validated**).
+- Index safety: an index records its vector dimensionality and refuses to open with a different
+  embedder dimension rather than corrupting results.
+
+## 7. Risks
+
+- **Lucene HNSW at very large scale** (100M+ vectors) trails dedicated vector DBs. Acceptable for the
+  "drop-in for most apps" target; `IndexStore` SPI is the escape hatch.
+- **Embedder/model changes** require re-indexing. M1 detects dimension mismatches only; it does not
+  detect a different model with the same dimension. A stored embedder fingerprint is planned.
+- **Graph extraction cost.** Mitigated by making it opt-in and incremental.
+- **Scope creep.** M1+M2 are the product. Graph and agent layers must demonstrate gains in the eval
+  harness before becoming defaults.
