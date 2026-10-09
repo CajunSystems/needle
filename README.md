@@ -10,8 +10,8 @@ Requires Java 21. Build with the bundled wrapper (`./mvnw`) - no Maven install n
 ```java
 try (Needle needle = Needle.builder()
         .indexDir(Path.of(".needle"))                       // omit for in-memory
-        .embedder(OpenAiCompatibleEmbedder.builder()        // omit for BM25-only
-                .baseUrl("http://localhost:11434/v1")       // e.g. Ollama
+        .embedder(OpenAiCompatibleEmbedder.builder()        // or OnnxEmbedder.createDefault(),
+                .baseUrl("http://localhost:11434/v1")       // or omit for BM25-only
                 .model("nomic-embed-text").dimensions(768).build())
         .build()) {
 
@@ -44,6 +44,10 @@ alias needle='java --enable-native-access=ALL-UNNAMED -jar needle-cli/target/nee
 needle index ./docs                      # BM25 + offline hashing embedder (lexical overlap, not semantics)
 needle query "disk full error" --explain
 
+# real semantic search with no API key: a model runs in-process (see below)
+needle index ./docs --embedder onnx
+needle query "how do I rotate api keys" --embedder onnx
+
 # real semantic search with any OpenAI-compatible server
 needle index ./docs --embedder openai --embed-url http://localhost:11434/v1 \
        --embed-model nomic-embed-text --embed-dims 768
@@ -55,6 +59,40 @@ Use the same embedder options for `index` and `query`. Re-running `index` update
 add `--prune` to also remove documents that no longer exist on disk (only for an index dedicated to that
 source). `query` opens the index read-only, so it never blocks on, or conflicts with, a running `index`.
 OpenAI `text-embedding-3-*` models default to `--embed-dims 1024` to fit Lucene's limit.
+
+## In-process embeddings (no API key)
+
+`--embedder onnx` runs a real sentence-transformer inside the JVM with ONNX Runtime: no key, no sidecar
+and no network call at query time. This is the setting to reach for when `hashing` is too weak and you
+do not want to depend on a hosted endpoint.
+
+```bash
+needle index ./docs --embedder onnx
+needle query "how do I rotate api keys" --embedder onnx
+```
+
+```java
+try (OnnxEmbedder embedder = OnnxEmbedder.createDefault()) {       // bge-small-en-v1.5, 384 dims
+    Needle needle = Needle.builder().indexDir(dir).embedder(embedder).build();
+}
+```
+
+The default model is [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (384 dimensions,
+~127 MB). The first run downloads it to `~/.needle/models` and prints progress; later runs read it from
+there and need no network. Needle pins the model's commit and the SHA-256 of every file, so the weights
+behind an index cannot change under you - a download that does not match is refused and nothing is
+cached. Override the location with `$NEEDLE_CACHE_DIR`, mirror with `$HF_ENDPOINT`, or set
+`$NEEDLE_OFFLINE=1` to fail rather than download. For air-gapped machines, copy a prepared directory and
+pass `--onnx-model-dir`.
+
+Unlike the other embedders, `OnnxEmbedder` holds a native session, so close it when you are done (the
+CLI does). Tokenization is a pure-Java WordPiece implementation, tested for exact parity with Hugging
+Face `tokenizers`, so there is no second native library to install.
+
+On a 2019 Intel i7 laptop this embeds a short passage in ~6 ms. On a labelled set of 12 paraphrase
+queries over 12 documents, moving from `hashing` to `onnx` took SEMANTIC nDCG@10 from 0.471 to 0.903 and
+recall@1 from 0.083 to 0.833, with search latency unchanged. Measure it on your own data with
+`needle eval` before trusting any of those numbers.
 
 ## Reranking
 
@@ -108,10 +146,14 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 ## Modules
 
 `needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, `Needle` facade) · `needle-ingest`
-(sources) · `needle-embed` (embedders, remote reranker) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+(sources) · `needle-embed` (embedders, remote reranker) · `needle-onnx` (in-process ONNX embedding;
+optional, and the only module with a native dependency) · `needle-eval` (metrics and evaluator) ·
+`needle-cli`.
 
-## Limits (M1)
+## Limits
 
 - Vectors up to 1024 dimensions (Lucene HNSW limit).
-- No built-in neural embedder yet; use an OpenAI-compatible endpoint (ONNX planned for M2).
 - Chunk sizes are in characters, not tokens. Plain-text sources only (txt, md, html, csv, json, ...).
+- `needle-onnx` pins ONNX Runtime 1.23.0, the last release with Intel macOS (`osx-x64`) native
+  libraries. CI also runs the current release on Linux, so the pin stays a packaging choice.
+- The ONNX cross-encoder reranker is still to come; `--reranker http` covers remote ones today.

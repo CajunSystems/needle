@@ -1,6 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1 implemented (see [Milestone status](#milestone-status)). Everything after M1 is a proposal.
+**Status:** M1 implemented; M2 in progress (see [Milestone status](#milestone-status)). Everything after
+M2 is a proposal.
 
 ## 1. Goal
 
@@ -58,7 +59,7 @@ Query:   Query -> Rewriter -> +- BM25 (Lucene)  -+
 |---|---|---|
 | `DocumentSource` | Produce documents (filesystem, git, S3, ...) | `FileSystemSource` |
 | `Chunker` | Split documents into passages | `RecursiveChunker` |
-| `Embedder` | Text -> vector (separate query/document paths for prefix-sensitive models) | `HashingEmbedder`, `OpenAiCompatibleEmbedder` |
+| `Embedder` | Text -> vector (separate query/document paths for prefix-sensitive models) | `HashingEmbedder`, `OpenAiCompatibleEmbedder`, `OnnxEmbedder` |
 | `Fuser` | Merge ranked lists from retrievers | `ReciprocalRankFusion` |
 | `Reranker` | Re-score candidates (cross-encoder, LLM) | no-op default, `HttpReranker` |
 | *Planned:* `Enricher`, `QueryRewriter`, `AgentPolicy`, `IndexStore` | | |
@@ -73,6 +74,7 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 | `needle-core` | `Needle` facade, Lucene index (BM25 + HNSW in one index), RRF, default chunker |
 | `needle-ingest` | Sources and parsers (M1: filesystem text; Tika and connectors later) |
 | `needle-embed` | Embedder implementations and remote-model clients (`HttpReranker`) |
+| `needle-onnx` | In-process inference: WordPiece tokenizer, pinned model cache, `OnnxEmbedder`. Optional, and the only module with a native dependency |
 | `needle-eval` | Labelled-query evaluation: recall@k, nDCG@k, MRR@k, latency percentiles; works with any search function |
 | `needle-cli` | `needle index` / `needle query` / `needle eval` (shaded runnable jar) |
 | *Planned:* `needle-rerank`, `needle-graph`, `needle-agent`, `needle-server`, `needle-py` | |
@@ -91,15 +93,32 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
-rerank - *done*; (3) in-process ONNX embedder and cross-encoder; (4) query rewriting, structure-aware chunking,
-Tika parsing.
+rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker; (4) query
+rewriting, structure-aware chunking, Tika parsing.
+
+Notes from (3a):
+
+- **Tokenization is pure Java, not a binding.** The Rust `tokenizers` library reaches the JVM through DJL,
+  whose native coverage is narrower than ONNX Runtime's (no Intel macOS build since 0.29.0). A WordPiece
+  implementation is a few hundred lines and is tested for exact parity with the reference on the awkward
+  cases (accents, CJK, combining marks, over-long words, line breaks, no-break spaces, format characters),
+  so the module needs one native dependency rather than two.
+- **ONNX Runtime is pinned to 1.23.0**, the last release that publishes `osx-x64` natives; 1.25+ cannot
+  load on an Intel Mac at all. CI runs the current release on Linux as well, so the pin stays a
+  packaging decision rather than an assumption that newer versions still work.
+- **Models are downloaded, not bundled**, at a pinned commit with per-file SHA-256. A jar cannot
+  reasonably carry 127 MB, and an index is only searchable by the model that wrote it, so weights moving
+  under a branch would corrupt existing indexes.
+- **`onnx` is opt-in, not yet the default.** Making it the default would mean a first `needle index`
+  silently downloading 127 MB. The default flips once the download and cache paths have seen real use.
 
 M1 is implemented. Deviations from the original plan, with reasons:
 
-- **No ONNX embedder yet (moved to M2).** It needs a tokenizer implementation and a model
-  distribution decision (bundle vs. download), which deserve their own design. Until then, semantic
-  search works with any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, ...), and
-  `HashingEmbedder` gives an offline option that captures *lexical overlap only*, not meaning.
+- **No ONNX embedder in M1 (delivered in M2).** It needed a tokenizer implementation and a model
+  distribution decision (bundle vs. download), which are recorded under
+  [Milestone status](#milestone-status). Semantic search also works with any OpenAI-compatible endpoint
+  (OpenAI, Ollama, vLLM, ...), and `HashingEmbedder` remains the zero-download option that captures
+  *lexical overlap only*, not meaning.
 - **No REST server (moved to M5).** Library-first was the agreed direction; a server is a thin wrapper.
 - **`RecursiveChunker` lives in `needle-core`**, not `needle-ingest`, so the facade has a working
   default without a module cycle. Further chunkers go in `needle-ingest`.
@@ -110,7 +129,8 @@ M1 is implemented. Deviations from the original plan, with reasons:
 ## 6. Quality bar
 
 - Zero-config trial: `needle index ./docs` then `needle query "..."` works with no keys (BM25 +
-  hashing embedder); real semantics need an embedder, which M2's ONNX default will remove.
+  hashing embedder). Real semantics now also need no key - `--embedder onnx` runs a model in-process -
+  but still cost one ~127 MB download, so it is opt-in until that is the default.
 - Latency target for `fast` mode: p95 < 200 ms on ~1M chunks, single node (to be measured with the
   M2 eval/benchmark harness; **not yet validated**).
 - Index safety: an index records its vector dimensionality and refuses to open with a different

@@ -317,4 +317,85 @@ class MainTest {
         assertTrue(tree.isArray() && tree.size() == 3, "one report per default mode: " + tree);
         assertEquals("LEXICAL", tree.get(0).get("label").asText());
     }
+
+    @Test
+    void onnxModelDirWithoutTheOnnxEmbedderIsRefused(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+
+        String err = runForStderr(2, "index", docs.toString(), "-i", tmp.resolve("idx").toString(),
+                "--onnx-model-dir", tmp.toString());
+
+        assertTrue(err.contains("--onnx-model-dir has no effect without --embedder onnx"), err);
+    }
+
+    @Test
+    void embedDimsWithTheOnnxEmbedderIsRefused(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+
+        // The model's width is fixed by its weights, so honouring --embed-dims is impossible; saying so
+        // beats building an index whose vectors are not the size the user asked for.
+        Path parent = tmp.resolve("new");
+        String err = runForStderr(2, "index", docs.toString(), "-i", parent.resolve("idx").toString(),
+                "--embedder", "onnx", "--embed-dims", "256");
+
+        assertTrue(err.contains("--embed-dims has no effect with --embedder onnx"), err);
+        assertTrue(err.contains("384"), "names the model's actual width: " + err);
+        assertTrue(!Files.exists(parent), "a rejected flag must not create directories");
+    }
+
+    @Test
+    void modelLoadErrorsAreOneLineInEveryCommand(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+        Path index = Files.createDirectories(tmp.resolve("idx"));
+        Path queries = tmp.resolve("q.jsonl");
+        Files.writeString(queries, "{\"id\": \"q1\", \"query\": \"anything\", \"relevant\": [\"a.md\"]}\n");
+        Path emptyModelDir = Files.createDirectories(tmp.resolve("model"));
+        String[] onnx = {"-i", index.toString(), "--embedder", "onnx", "--onnx-model-dir", emptyModelDir.toString()};
+
+        for (String[] command : List.of(
+                new String[] {"index", docs.toString()},
+                new String[] {"query", "anything"},
+                new String[] {"eval", queries.toString()})) {
+            String[] args = java.util.stream.Stream.concat(List.of(command).stream(), List.of(onnx).stream())
+                    .toArray(String[]::new);
+            String err = runForStderr(2, args);
+            assertTrue(err.contains("Model directory " + emptyModelDir), command[0] + ": " + err);
+        }
+    }
+
+    @Test
+    void aFileThatIsNotAnOnnxModelIsOneLine(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+        Path modelDir = Files.createDirectories(tmp.resolve("model"));
+        Files.writeString(modelDir.resolve("model.onnx"), "not a model");
+        Files.write(modelDir.resolve("vocab.txt"), List.of("[PAD]", "[UNK]", "[CLS]", "[SEP]", "anything"));
+
+        String err = runForStderr(2, "index", docs.toString(), "-i", tmp.resolve("idx").toString(),
+                "--embedder", "onnx", "--onnx-model-dir", modelDir.toString());
+
+        assertTrue(err.contains("Cannot load ONNX model"), err);
+    }
+
+    @Test
+    void anUnknownOnnxModelNamesTheOnesThatExist(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+
+        String err = runForStderr(2, "index", docs.toString(), "-i", tmp.resolve("idx").toString(),
+                "--embedder", "onnx", "--onnx-model", "not-a-model");
+
+        assertTrue(err.contains("not-a-model"), err);
+        assertTrue(err.contains("bge-small-en-v1.5"), "lists the known models: " + err);
+    }
+
+    @Test
+    void helpListsTheOnnxEmbedder() {
+        String out = run(0, "index", "--help");
+
+        assertTrue(out.contains("onnx"), out);
+    }
 }

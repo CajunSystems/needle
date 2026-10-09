@@ -64,7 +64,8 @@ final class EvalCommand implements Callable<Integer> {
         }
         try {
             return evaluate();
-        } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException e) {
+        } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException
+                | dev.needle.onnx.ModelException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {
@@ -78,6 +79,14 @@ final class EvalCommand implements Callable<Integer> {
         Evaluator evaluator = new Evaluator(ks, warmup); // validates ks and warmup before any work
 
         Embedder embedder = options.build();
+        try {
+            return evaluate(queries, evaluator, embedder);
+        } finally {
+            EmbedderOptions.release(embedder);
+        }
+    }
+
+    private int evaluate(List<EvalQuery> queries, Evaluator evaluator, Embedder embedder) throws IOException {
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         List<EvalReport> reports = new ArrayList<>();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)

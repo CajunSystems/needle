@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The version the build pins, on both native families we can run here.
+          - name: linux x64 (pinned onnxruntime)
+            os: ubuntu-latest
+            onnxruntime: ""
+          - name: macos arm64 (pinned onnxruntime)
+            os: macos-latest
+            onnxruntime: ""
+          # The pin exists only because ONNX Runtime stopped shipping osx-x64 natives after 1.23.0,
+          # which an Intel Mac cannot work around. Linux has no such gap, so CI also runs the current
+          # release: that keeps the pin a packaging decision rather than a bet that newer versions
+          # still work, and it fails here first if the API drifts.
+          - name: linux x64 (current onnxruntime)
+            os: ubuntu-latest
+            onnxruntime: "1.31.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Cache embedding models
+        uses: actions/cache@v4
+        with:
+          path: ~/.needle/models
+          # The revision and digests live in OnnxModel, so changing the model invalidates this.
+          key: needle-models-${{ runner.os }}-${{ hashFiles('needle-onnx/src/main/java/dev/needle/onnx/OnnxModel.java') }}
+
+      - name: Build and test
+        env:
+          # Without this the inference tests skip when the model is absent, and a CI run would prove
+          # nothing about ONNX Runtime on this platform.
+          NEEDLE_ONNX_TEST: download
+          ONNXRUNTIME_VERSION: ${{ matrix.onnxruntime }}
+        run: |
+          if [ -n "$ONNXRUNTIME_VERSION" ]; then
+            ./mvnw -B -Donnxruntime.version="$ONNXRUNTIME_VERSION" verify
+          else
+            ./mvnw -B verify
+          fi
+
+      - name: Smoke-test the shaded CLI end to end
+        # Proves the jar that users actually run can load its native library and return a semantic hit
+        # on this platform - the failure the unit tests cannot see, because they run off the classpath.
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/needle-smoke"
+          mkdir -p "$work/docs"
+          printf 'Credential lifecycle. Signing secrets must be replaced every ninety days.\n' > "$work/docs/keys.md"
+          printf 'Storage exhaustion. Clear the oldest write-ahead log segments when a node is full.\n' > "$work/docs/disk.md"
+          jar=needle-cli/target/needle.jar
+          java --enable-native-access=ALL-UNNAMED -jar "$jar" \
+            index "$work/docs" --embedder onnx --index "$work/index"
+          java --enable-native-access=ALL-UNNAMED -jar "$jar" \
+            query 'how often should I rotate my api keys' --embedder onnx \
+            --index "$work/index" --mode SEMANTIC --top 1 | tee "$work/out.txt"
+          # The query shares no vocabulary with the document, so a lexical match cannot explain this.
+          grep -q 'keys.md' "$work/out.txt"
