@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,8 @@ import java.util.Set;
 public final class Needle implements Closeable {
 
     private static final int EMBED_BATCH = 64;
+    private static final int DEEPEN_FACTOR = 4;
+    private static final int MAX_POOL = 1000;
 
     private final LuceneIndex index;
     private final Chunker chunker;
@@ -44,6 +47,7 @@ public final class Needle implements Closeable {
     private final Fuser fuser;
     private final Reranker reranker;
     private final boolean readOnly;
+    private final int rerankDepth;
 
     private Needle(Builder b) {
         this.embedder = b.embedder;
@@ -51,6 +55,7 @@ public final class Needle implements Closeable {
         this.fuser = b.fuser;
         this.reranker = b.reranker;
         this.readOnly = b.readOnly;
+        this.rerankDepth = b.rerankDepth;
         if (b.readOnly) {
             if (b.indexDir == null) {
                 throw new IllegalArgumentException("a read-only Needle needs an indexDir");
@@ -134,40 +139,88 @@ public final class Needle implements Closeable {
             mode = SearchMode.LEXICAL;
         }
 
+        int topK = request.topK();
+        boolean rerankOn = request.rerank();
+        // How many candidates the last stage wants: rerankers see the best `rerankDepth` fused candidates
+        // (never fewer than the caller asked for); without reranking, just the page.
+        int needed = rerankOn ? Math.max(rerankDepth, topK) : topK;
         // Over-fetch so fusion and reranking have candidates beyond the final page.
-        int pool = Math.max(request.topK() * 5, 50);
-        List<Trace.Stage> stages = new ArrayList<>();
-        Map<String, List<Hit>> lists = new LinkedHashMap<>();
+        int pool = Math.max(Math.max(topK * 5, 50), rerankOn ? rerankDepth : 0);
 
-        if (mode != SearchMode.SEMANTIC) {
-            long t = System.nanoTime();
-            List<Hit> hits = index.searchLexical(request.query(), pool, request.filters());
-            lists.put("lexical", hits);
-            stages.add(stage("lexical", t, hits.size()));
-        }
+        float[] queryVector = null;
+        long embedNanos = 0;
         if (mode != SearchMode.LEXICAL) {
             long t = System.nanoTime();
-            float[] queryVector = embedder.embedQuery(request.query());
+            queryVector = embedder.embedQuery(request.query());
+            embedNanos = System.nanoTime() - t;
             if (queryVector.length != index.vectorDimensions()) {
                 // Most often: query used a different embedder/--embed-dims than indexing did.
                 throw new IllegalStateException("Index was built with " + index.vectorDimensions()
                         + "-dimensional vectors but the configured embedder produces " + queryVector.length
                         + ". Use the same embedder as when indexing, or re-index into a fresh directory.");
             }
-            List<Hit> hits = index.searchVector(queryVector, pool, request.filters());
-            lists.put("semantic", hits);
-            stages.add(stage("semantic", t, hits.size()));
+        }
+
+        List<Trace.Stage> stages;
+        List<Hit> candidates;
+        int previousCandidates = -1;
+        while (true) {
+            stages = new ArrayList<>();
+            Map<String, List<Hit>> lists = new LinkedHashMap<>();
+            if (mode != SearchMode.SEMANTIC) {
+                long t = System.nanoTime();
+                List<Hit> hits = index.searchLexical(request.query(), pool, request.filters());
+                lists.put("lexical", hits);
+                stages.add(stage("lexical", t, hits.size()));
+            }
+            if (mode != SearchMode.LEXICAL) {
+                long t = System.nanoTime() - embedNanos; // the (one-off) query embedding counts as semantic time
+                embedNanos = 0;
+                List<Hit> hits = index.searchVector(queryVector, pool, request.filters());
+                lists.put("semantic", hits);
+                stages.add(stage("semantic", t, hits.size()));
+            }
+
+            long t = System.nanoTime();
+            int total = Math.max(1, lists.values().stream().mapToInt(List::size).sum());
+            candidates = fuser.fuse(lists, total);
+            if (request.groupByDocument()) {
+                candidates = bestChunkPerDocument(candidates);
+            }
+            stages.add(stage("fusion", t, candidates.size()));
+
+            // Document-level search: if crowded chunks left too few distinct documents and a retriever
+            // still had more to give, fetch deeper (once, before the reranker runs).
+            int fetched = pool;
+            boolean moreAvailable = lists.values().stream().anyMatch(l -> l.size() >= fetched);
+            // Also stop when the deeper fetch brought no new documents: going deeper again won't either.
+            boolean grew = candidates.size() > previousCandidates;
+            previousCandidates = candidates.size();
+            if (!request.groupByDocument() || candidates.size() >= needed || !moreAvailable || pool >= MAX_POOL
+                    || !grew) {
+                break;
+            }
+            pool = Math.min(MAX_POOL, pool * DEEPEN_FACTOR);
         }
 
         long t = System.nanoTime();
-        List<Hit> candidates = fuser.fuse(lists, pool);
-        stages.add(stage("fusion", t, candidates.size()));
-
-        t = System.nanoTime();
-        List<Hit> ranked = reranker.rerank(request.query(), candidates, request.topK());
+        Reranker active = rerankOn ? reranker : Reranker.noop();
+        List<Hit> ranked = active.rerank(request.query(), candidates.subList(0, Math.min(candidates.size(), needed)), topK);
         stages.add(stage("rerank", t, ranked.size()));
 
         return new SearchResult(ranked, new Trace(stages));
+    }
+
+    /** Keeps the first (best-ranked) hit of each document, preserving order. */
+    private static List<Hit> bestChunkPerDocument(List<Hit> hits) {
+        Set<String> seen = new HashSet<>();
+        List<Hit> best = new ArrayList<>();
+        for (Hit hit : hits) {
+            if (seen.add(hit.chunk().docId())) {
+                best.add(hit);
+            }
+        }
+        return best;
     }
 
     private void requireWritable() {
@@ -205,6 +258,19 @@ public final class Needle implements Closeable {
         private Fuser fuser = new ReciprocalRankFusion();
         private Reranker reranker = Reranker.noop();
         private boolean readOnly;
+        private int rerankDepth = 50;
+
+        /**
+         * How many fused candidates are sent to the {@link Reranker} (default 50; at least {@code topK}
+         * are always sent). Larger values can recover more relevant results but cost more per query.
+         */
+        public Builder rerankDepth(int depth) {
+            if (depth < 1) {
+                throw new IllegalArgumentException("rerankDepth must be >= 1");
+            }
+            this.rerankDepth = depth;
+            return this;
+        }
 
         /**
          * Opens an existing index for searching only: no write lock, no commits, so queries can run

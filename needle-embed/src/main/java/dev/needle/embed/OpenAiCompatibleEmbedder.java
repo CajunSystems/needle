@@ -8,9 +8,6 @@ import dev.needle.api.spi.Embedder;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -22,9 +19,8 @@ import java.util.Objects;
 public final class OpenAiCompatibleEmbedder implements Embedder {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int MAX_ATTEMPTS = 4;
 
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final HttpClient http = HttpJson.newClient();
     private final URI endpoint;
     private final String model;
     private final String apiKey;
@@ -75,46 +71,12 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
             body.put("dimensions", requestedDimensions);
         }
 
-        HttpRequest.Builder req = HttpRequest.newBuilder(endpoint)
-                .timeout(Duration.ofSeconds(60))
-                .header("Content-Type", "application/json");
-        if (apiKey != null && !apiKey.isBlank()) {
-            req.header("Authorization", "Bearer " + apiKey);
-        }
-        HttpRequest httpRequest = req.POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
-
-        for (int attempt = 1; ; attempt++) {
-            try {
-                HttpResponse<String> res = http.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-                int status = res.statusCode();
-                if (status == 429 || status >= 500) {
-                    if (attempt < MAX_ATTEMPTS) {
-                        Thread.sleep(250L << attempt);
-                        continue;
-                    }
-                }
-                if (status / 100 != 2) {
-                    throw new EmbeddingException("Embedding request failed: HTTP " + status + " " + res.body());
-                }
-                return parse(res.body(), inputs.size(), dimensions);
-            } catch (IOException e) {
-                if (attempt >= MAX_ATTEMPTS) {
-                    throw new EmbeddingException("Embedding request failed: " + e.getMessage(), e);
-                }
-                sleepQuietly(250L << attempt);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new EmbeddingException("Interrupted while embedding", e);
-            }
-        }
-    }
-
-    private static void sleepQuietly(long millis) {
+        String response = HttpJson.post(http, endpoint, apiKey, body.toString(), "Embedding request",
+                EmbeddingException::new);
         try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new EmbeddingException("Interrupted while embedding", e);
+            return parse(response, inputs.size(), dimensions);
+        } catch (IOException e) {
+            throw new EmbeddingException("Unreadable embedding response: " + e.getMessage(), e);
         }
     }
 
@@ -122,17 +84,17 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
     private static List<float[]> parse(String body, int expected, int expectedDims) throws IOException {
         JsonNode data = JSON.readTree(body).path("data");
         if (!data.isArray() || data.size() != expected) {
-            throw new EmbeddingException("Expected " + expected + " embeddings in response, got: " + body);
+            throw new EmbeddingException("Expected " + expected + " embeddings in response, got: " + HttpJson.abbreviate(body));
         }
         float[][] out = new float[expected][];
         for (JsonNode item : data) {
             int idx = item.path("index").asInt(-1);
             JsonNode emb = item.path("embedding");
             if (idx < 0 || idx >= expected || !emb.isArray()) {
-                throw new EmbeddingException("Malformed embedding response: " + body);
+                throw new EmbeddingException("Malformed embedding response: " + HttpJson.abbreviate(body));
             }
             if (out[idx] != null) {
-                throw new EmbeddingException("Duplicate embedding index " + idx + " in response: " + body);
+                throw new EmbeddingException("Duplicate embedding index " + idx + " in response: " + HttpJson.abbreviate(body));
             }
             if (expectedDims != 0 && emb.size() != expectedDims) {
                 throw new EmbeddingException("Server returned " + emb.size() + "-dimensional vectors but "

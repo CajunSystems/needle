@@ -53,6 +53,9 @@ final class EvalCommand implements Callable<Integer> {
     @Mixin
     EmbedderOptions options;
 
+    @Mixin
+    RerankerOptions rerank;
+
     @Override
     public Integer call() {
         if (!Files.isDirectory(options.indexDir)) {
@@ -61,7 +64,7 @@ final class EvalCommand implements Callable<Integer> {
         }
         try {
             return evaluate();
-        } catch (IllegalArgumentException | IllegalStateException e) {
+        } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {
@@ -77,7 +80,8 @@ final class EvalCommand implements Callable<Integer> {
         Embedder embedder = options.build();
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         List<EvalReport> reports = new ArrayList<>();
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(cached).readOnly(true).build()) {
+        try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)
+                .readOnly(true).build()) {
             checkJudgments(queries, needle.documentIds());
 
             boolean semantic = needle.semanticSearchAvailable();
@@ -101,9 +105,13 @@ final class EvalCommand implements Callable<Integer> {
                         (System.nanoTime() - start) / 1e6 / queries.size());
             }
             for (SearchMode mode : toRun) {
-                reports.add(evaluator.run(mode.name(), needle::search, queries, mode));
+                // One Needle (one index snapshot, same cached query vectors); only the rerank stage differs.
+                reports.add(evaluator.run(mode.name(), needle::search, queries, mode, false));
+                if (rerank.enabled()) {
+                    reports.add(evaluator.run(mode.name() + "+rerank", needle::search, queries, mode, true));
+                }
             }
-            print(reports, embeddingNote);
+            print(reports, embeddingNote, rerank.enabled());
         }
         if (showMisses) {
             reports.forEach(this::printMisses);
@@ -130,26 +138,30 @@ final class EvalCommand implements Callable<Integer> {
         System.err.println("warning: " + message);
     }
 
-    private static void print(List<EvalReport> reports, String embeddingNote) {
+    private static void print(List<EvalReport> reports, String embeddingNote, boolean reranked) {
         System.out.printf("%d queries%n%n", reports.get(0).queryCount());
         System.out.printf("%-12s", "metric");
-        reports.forEach(r -> System.out.printf("%10s", r.label()));
+        reports.forEach(r -> System.out.printf("%16s", r.label()));
         System.out.println();
         for (String metric : reports.get(0).metrics().keySet()) {
             if (metric.startsWith("hit@")) {
                 continue; // reported via misses; keep the table to the standard metrics
             }
             System.out.printf("%-12s", metric);
-            reports.forEach(r -> System.out.printf("%10.3f", r.metrics().get(metric)));
+            reports.forEach(r -> System.out.printf("%16.3f", r.metrics().get(metric)));
             System.out.println();
         }
         System.out.printf("%-12s", "p50 ms");
-        reports.forEach(r -> System.out.printf("%10.1f", r.latencyP50Ms()));
+        reports.forEach(r -> System.out.printf("%16.1f", r.latencyP50Ms()));
         System.out.printf("%n%-12s", "p95 ms");
-        reports.forEach(r -> System.out.printf("%10.1f", r.latencyP95Ms()));
+        reports.forEach(r -> System.out.printf("%16.1f", r.latencyP95Ms()));
         System.out.println();
         if (embeddingNote != null) {
             System.out.println("\n" + embeddingNote);
+        }
+        if (reranked) {
+            System.out.println("note: +rerank latency includes reranker calls (network round trips for a remote reranker). "
+                    + "Each query is reranked once per warm-up pass and once when measured, per mode.");
         }
         if (reports.get(0).queryCount() < 20) {
             System.out.println("note: fewer than 20 queries, so p95 is essentially the slowest query.");
