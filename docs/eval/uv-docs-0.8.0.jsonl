@@ -1,0 +1,35 @@
+{"id": "q01", "query": "stop the installer from editing my shell profile", "relevant": {"reference/installer.md": 2, "getting-started/installation.md": 1, "reference/environment.md": 1}}
+{"id": "q02", "query": "wipe all downloaded packages to free disk space", "relevant": {"concepts/cache.md": 2}}
+{"id": "q03", "query": "keep the package cache small on continuous integration runners", "relevant": {"concepts/cache.md": 2, "guides/integration/github.md": 1, "guides/integration/gitlab.md": 1}}
+{"id": "q04", "query": "install torch without the CUDA build, CPU only", "relevant": {"guides/integration/pytorch.md": 2}}
+{"id": "q05", "query": "use a private package registry hosted on Google Cloud", "relevant": {"guides/integration/alternative-indexes.md": 2}}
+{"id": "q06", "query": "authenticate against an Amazon package repository", "relevant": {"guides/integration/alternative-indexes.md": 2}}
+{"id": "q07", "query": "make a python file directly executable with a shebang so it runs with its dependencies", "relevant": {"guides/scripts.md": 2}}
+{"id": "q08", "query": "pin exact dependency versions for a single-file script", "relevant": {"guides/scripts.md": 2}}
+{"id": "q09", "query": "what happens when I press Ctrl-C while a command is running", "relevant": {"concepts/projects/run.md": 2}}
+{"id": "q10", "query": "shrink the final container image by building in one stage and copying into another", "relevant": {"guides/integration/docker.md": 2, "guides/integration/aws-lambda.md": 1}}
+{"id": "q11", "query": "check that the official container image really came from Astral", "relevant": {"guides/integration/docker.md": 2}}
+{"id": "q12", "query": "deploy my application to serverless functions on AWS as a zip archive", "relevant": {"guides/integration/aws-lambda.md": 2}}
+{"id": "q13", "query": "open notebooks in my editor using the project's virtual environment as the kernel", "relevant": {"guides/integration/jupyter.md": 2}}
+{"id": "q14", "query": "automated pull requests that update the lockfile", "relevant": {"guides/integration/dependency-bots.md": 2}}
+{"id": "q15", "query": "the same package is available on two indexes and a different one gets picked than with pip", "relevant": {"pip/compatibility.md": 2, "concepts/indexes.md": 2}}
+{"id": "q16", "query": "fail in CI if the lockfile is not up to date instead of rewriting it", "relevant": {"concepts/projects/sync.md": 2}}
+{"id": "q17", "query": "install dependencies first without the project itself to improve layer caching", "relevant": {"concepts/projects/sync.md": 2, "guides/integration/docker.md": 2}}
+{"id": "q18", "query": "a dependency that should only be installed on Windows", "relevant": {"concepts/projects/dependencies.md": 2, "guides/migration/pip-to-project.md": 1}}
+{"id": "q19", "query": "two optional extras that cannot be installed together", "relevant": {"concepts/projects/config.md": 2, "concepts/resolution.md": 1, "guides/integration/pytorch.md": 1}}
+{"id": "q20", "query": "test against the oldest versions my bounds allow", "relevant": {"concepts/resolution.md": 2}}
+{"id": "q21", "query": "beta versions of a package are never selected", "relevant": {"concepts/resolution.md": 2, "pip/compatibility.md": 1}}
+{"id": "q22", "query": "where are downloaded Python interpreters stored on disk", "relevant": {"concepts/python-versions.md": 2, "reference/environment.md": 1}}
+{"id": "q23", "query": "never fetch Python automatically, only use the system interpreter", "relevant": {"concepts/python-versions.md": 2, "guides/install-python.md": 2, "reference/environment.md": 1}}
+{"id": "q24", "query": "update a globally installed command-line program to its newest release", "relevant": {"concepts/tools.md": 2, "guides/tools.md": 2}}
+{"id": "q25", "query": "the command name is different from the name of the package that provides it", "relevant": {"guides/tools.md": 2}}
+{"id": "q26", "query": "corporate proxy with its own certificate authority causes TLS errors", "relevant": {"concepts/authentication.md": 2, "reference/environment.md": 1}}
+{"id": "q27", "query": "access a private git repository dependency with a token", "relevant": {"concepts/authentication.md": 2, "guides/integration/github.md": 1}}
+{"id": "q28", "query": "oldest Mac operating system release that is supported", "relevant": {"reference/policies/platforms.md": 2}}
+{"id": "q29", "query": "a package compiles fine with pip but fails to build here", "relevant": {"reference/troubleshooting/build-failures.md": 2}}
+{"id": "q30", "query": "ship a namespace package with the native build backend", "relevant": {"concepts/build-backend.md": 2}}
+{"id": "q31", "query": "bump the minor version of my package from the command line", "relevant": {"guides/package.md": 2, "guides/projects.md": 2}}
+{"id": "q32", "query": "move from a pip-tools requirements.in workflow to a managed project", "relevant": {"guides/migration/pip-to-project.md": 2, "pip/compile.md": 1}}
+{"id": "q33", "query": "force a different version of a transitive dependency than what is declared", "relevant": {"concepts/resolution.md": 2, "pip/compile.md": 2}}
+{"id": "q34", "query": "put the project's virtual environment somewhere other than .venv", "relevant": {"concepts/projects/config.md": 2, "reference/environment.md": 1, "guides/integration/docker.md": 1}}
+{"id": "q35", "query": "credentials for publishing my package to a registry", "relevant": {"guides/package.md": 2}}

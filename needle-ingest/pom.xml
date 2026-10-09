@@ -16,5 +16,10 @@
       <groupId>dev.needle</groupId>
       <artifactId>needle-api</artifactId>
     </dependency>
+    <!-- HTML to structured text; ~450 KB, no transitive dependencies. -->
+    <dependency>
+      <groupId>org.jsoup</groupId>
+      <artifactId>jsoup</artifactId>
+    </dependency>
   </dependencies>
 </project>

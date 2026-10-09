@@ -1,8 +1,12 @@
 package dev.needle.cli;
 
 import dev.needle.api.model.Document;
+import dev.needle.api.spi.Chunker;
 import dev.needle.api.spi.Embedder;
 import dev.needle.core.Needle;
+import dev.needle.core.chunk.FormatAwareChunker;
+import dev.needle.core.chunk.MarkdownChunker;
+import dev.needle.core.chunk.RecursiveChunker;
 import dev.needle.ingest.FileSystemSource;
 import dev.needle.onnx.ModelException;
 import java.io.UncheckedIOException;
@@ -35,8 +39,23 @@ final class IndexCommand implements Callable<Integer> {
                     + "Only use with an index dedicated to this source.")
     boolean prune;
 
+    enum ChunkerKind { auto, markdown, recursive }
+
+    @Option(names = "--chunker", defaultValue = "auto",
+            description = "auto (split Markdown and HTML at headings, everything else recursively), markdown "
+                    + "(heading-aware for every file), or recursive (size-based only). Default: ${DEFAULT-VALUE}")
+    ChunkerKind chunker;
+
     @Mixin
     EmbedderOptions options;
+
+    private Chunker chunker() {
+        return switch (chunker) {
+            case auto -> new FormatAwareChunker();
+            case markdown -> new MarkdownChunker();
+            case recursive -> new RecursiveChunker();
+        };
+    }
 
     @Override
     public Integer call() throws Exception {
@@ -63,7 +82,8 @@ final class IndexCommand implements Callable<Integer> {
         }
         Set<String> seen = new HashSet<>();
         Embedder embedder = options.build();
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(embedder).build();
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(embedder)
+                .chunker(chunker()).build();
                 Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
                         p -> System.err.println("skipped (not UTF-8): " + p)).documents()) {
             // Stream in batches so a large corpus is never held in memory at once.

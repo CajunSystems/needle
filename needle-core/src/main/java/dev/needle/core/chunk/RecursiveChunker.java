@@ -35,10 +35,31 @@ public final class RecursiveChunker implements Chunker {
         this.overlapChars = overlapChars;
     }
 
+    public int maxChars() {
+        return maxChars;
+    }
+
+    public int overlapChars() {
+        return overlapChars;
+    }
+
     @Override
     public List<Chunk> chunk(Document doc) {
+        List<Chunk> chunks = new ArrayList<>();
+        for (String text : splitText(doc.text())) {
+            int ordinal = chunks.size();
+            chunks.add(new Chunk(doc.id() + "#" + ordinal, doc.id(), ordinal, text, doc.metadata()));
+        }
+        return chunks;
+    }
+
+    /**
+     * The chunk texts {@link #chunk} would produce, stripped and non-empty, for chunkers that apply this
+     * splitting to part of a document.
+     */
+    public List<String> splitText(String text) {
         List<String> atoms = new ArrayList<>();
-        split(doc.text(), 0, atoms);
+        split(text, 0, atoms);
 
         List<String> pieces = new ArrayList<>();
         Deque<String> window = new ArrayDeque<>();
@@ -57,15 +78,14 @@ public final class RecursiveChunker implements Chunker {
             pieces.add(String.join("", window));
         }
 
-        List<Chunk> chunks = new ArrayList<>();
+        List<String> texts = new ArrayList<>(pieces.size());
         for (String piece : pieces) {
-            String text = piece.strip();
-            if (!text.isEmpty()) {
-                int ordinal = chunks.size();
-                chunks.add(new Chunk(doc.id() + "#" + ordinal, doc.id(), ordinal, text, doc.metadata()));
+            String stripped = piece.strip();
+            if (!stripped.isEmpty()) {
+                texts.add(stripped);
             }
         }
-        return chunks;
+        return texts;
     }
 
     /** Splits {@code text} into atoms of at most maxChars whose concatenation equals the input. */

@@ -93,8 +93,28 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
-rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker - *done*; (4) query
-rewriting, structure-aware chunking, Tika parsing.
+rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker - *done*; (4a) structure-aware
+chunking - *done*; (4b) Tika parsing; (4c) query rewriting.
+
+Notes from (4a):
+
+- **Markdown is the common structured format.** HTML is converted to Markdown on read, so one
+  heading-aware chunker serves both, and Tika (4b) can emit the same headings from its XHTML for PDF and
+  Office files.
+- **Chunks carry their heading path in the text, not only in metadata**, so BM25 and the embedder both see
+  it: section text rarely repeats its headings' words.
+- **Structure-aware chunking lives in `needle-core`** next to `RecursiveChunker`, whose splitting it
+  reuses for oversized blocks. The M1 note that further chunkers go in `needle-ingest` was about avoiding
+  a cycle, and core needs nothing from ingest. jsoup (HTML) stays in `needle-ingest`.
+- **The CLI defaults to `--chunker auto`; the library default is unchanged.** Re-indexing replaces a
+  document's chunks, so switching is safe for existing indexes.
+- **Measured (small, self-labelled):** uv docs, 63 pages, 35 queries labelled before the runs. HYBRID
+  recall@5 0.814 -> 0.929 (paired bootstrap 95% CI [+0.03, +0.21]), LEXICAL recall@5 0.790 -> 0.843
+  ([+0.01, +0.11]); no query worse. Bonferroni-corrected for the six comparisons, both intervals reach
+  zero ([+0.000, +0.257] and [+0.000, +0.129]): suggestive, not established. nDCG@10 gains within noise;
+  SEMANTIC flat. 45% more chunks. Set and steps in `docs/eval/`. A larger, independently
+  labelled Markdown set is needed before claiming more; the gain is plausibly the heading path in the
+  chunk text, which an ablation (path in metadata only) would confirm.
 
 Notes from (3b):
 
@@ -140,7 +160,7 @@ M1 is implemented. Deviations from the original plan, with reasons:
   *lexical overlap only*, not meaning.
 - **No REST server (moved to M5).** Library-first was the agreed direction; a server is a thin wrapper.
 - **`RecursiveChunker` lives in `needle-core`**, not `needle-ingest`, so the facade has a working
-  default without a module cycle. Further chunkers go in `needle-ingest`.
+  default without a module cycle. (`MarkdownChunker` joined it in M2; see the notes from (4a).)
 - **Vectors are limited to 1024 dimensions.** Lucene's HNSW format rejects larger vectors. Use
   models that support shortened output (e.g. OpenAI v3 `dimensions`) or smaller models. An
   `IndexStore` SPI is the planned escape hatch for other engines.
