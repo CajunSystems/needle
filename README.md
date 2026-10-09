@@ -3,7 +3,7 @@
 Pluggable hybrid search for Java: **BM25 + vector similarity, fused with Reciprocal Rank Fusion**,
 on a single embedded Lucene index. See [docs/PROPOSAL.md](docs/PROPOSAL.md) for the design and roadmap.
 
-Requires Java 21 and Maven.
+Requires Java 21. Build with the bundled wrapper (`./mvnw`) - no Maven install needed.
 
 ## Library
 
@@ -38,7 +38,7 @@ Swap any stage by implementing an interface from `dev.needle.api.spi`
 ## CLI
 
 ```bash
-mvn package
+./mvnw package
 alias needle='java --enable-native-access=ALL-UNNAMED -jar needle-cli/target/needle.jar'
 
 needle index ./docs                      # BM25 + offline hashing embedder (lexical overlap, not semantics)
