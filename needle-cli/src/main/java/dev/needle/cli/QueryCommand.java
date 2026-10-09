@@ -4,6 +4,7 @@ import dev.needle.api.model.Hit;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
+import dev.needle.api.spi.Embedder;
 import dev.needle.core.Needle;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
@@ -53,7 +54,8 @@ final class QueryCommand implements Callable<Integer> {
             System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
             return 2;
         }
-        try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(options.build())
+        Embedder embedder = options.build();
+        try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
                 .readOnly(true).build()) {
             SearchResult result =
                     needle.search(new SearchRequest(query, topK, mode, filters));
@@ -71,6 +73,8 @@ final class QueryCommand implements Callable<Integer> {
                 result.trace().stages().forEach(s -> System.out.printf("  %-9s %6.1f ms  %d results%n",
                         s.name(), s.elapsed().toNanos() / 1e6, s.resultCount()));
             }
+        } finally {
+            EmbedderOptions.release(embedder);
         }
         return 0;
     }

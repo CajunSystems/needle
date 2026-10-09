@@ -1,0 +1,244 @@
+package dev.needle.onnx;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+class WordPieceTokenizerTest {
+
+    /**
+     * A hand-written vocabulary, so the expectations below can be checked by eye instead of trusting the
+     * real 30k one. Line numbers are token ids.
+     */
+    private static final List<String> TOY_VOCAB = List.of(
+            "[PAD]",    // 0
+            "[UNK]",    // 1
+            "[CLS]",    // 2
+            "[SEP]",    // 3
+            "play",     // 4
+            "##ing",    // 5
+            "##ed",     // 6
+            "pl",       // 7
+            "##ay",     // 8
+            "the",      // 9
+            "!",        // 10
+            "cafe",     // 11
+            "検");  // 12
+
+    private static Path toyVocab(Path dir) throws IOException {
+        Path file = dir.resolve("vocab.txt");
+        Files.write(file, TOY_VOCAB, StandardCharsets.UTF_8);
+        return file;
+    }
+
+    private static WordPieceTokenizer toy(Path dir) throws IOException {
+        return WordPieceTokenizer.fromVocab(toyVocab(dir), true);
+    }
+
+    // ---- algorithm, against the toy vocabulary ----
+
+    @Test
+    void wrapsTokensInClsAndSep(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 4, 3}, toy(dir).encode("play", 512));
+    }
+
+    @Test
+    void prefersTheLongestMatchingPiece(@TempDir Path dir) throws IOException {
+        // "playing" could be pl+##ay+##ing, but greedy longest-match-first takes "play" first.
+        assertArrayEquals(new int[] {2, 4, 5, 3}, toy(dir).encode("playing", 512));
+    }
+
+    @Test
+    void fallsBackToContinuationPieces(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 4, 6, 3}, toy(dir).encode("played", 512));
+    }
+
+    @Test
+    void replacesTheWholeWordWhenAnyPieceIsMissing(@TempDir Path dir) throws IOException {
+        // "player" starts with the known "play" but "##r" is absent, so the reference emits one [UNK]
+        // for the entire word rather than keeping the matched prefix.
+        assertArrayEquals(new int[] {2, 1, 3}, toy(dir).encode("player", 512));
+    }
+
+    @Test
+    void lowercasesAndStripsAccents(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 11, 3}, toy(dir).encode("CAFÉ", 512));
+    }
+
+    @Test
+    void splitsPunctuationIntoItsOwnToken(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 4, 10, 3}, toy(dir).encode("play!", 512));
+    }
+
+    @Test
+    void isolatesCjkCharacters(@TempDir Path dir) throws IOException {
+        // No whitespace around the CJK character, yet it must become its own token.
+        assertArrayEquals(new int[] {2, 12, 4, 3}, toy(dir).encode("検play", 512));
+    }
+
+    @Test
+    void emitsUnkForAbsurdlyLongWords(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 1, 3}, toy(dir).encode("play".repeat(40), 512));
+    }
+
+    @Test
+    void truncatesToMaxTokensKeepingSep(@TempDir Path dir) throws IOException {
+        int[] ids = toy(dir).encode("play play play play", 4);
+        assertEquals(4, ids.length);
+        assertArrayEquals(new int[] {2, 4, 4, 3}, ids);
+    }
+
+    @Test
+    void rejectsMaxTokensWithNoRoomForSpecialTokens(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer tokenizer = toy(dir);
+        assertThrows(IllegalArgumentException.class, () -> tokenizer.encode("play", 1));
+    }
+
+    @Test
+    void encodesEmptyTextAsClsSep(@TempDir Path dir) throws IOException {
+        assertArrayEquals(new int[] {2, 3}, toy(dir).encode("   ", 512));
+    }
+
+    // ---- batching ----
+
+    @Test
+    void padsBatchToItsLongestRowAndMasksThePadding(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer.Batch batch = toy(dir).encodeBatch(List.of("play", "playing"), 512);
+
+        assertEquals(2, batch.size());
+        assertEquals(4, batch.width()); // widest row: [CLS] play ##ing [SEP]
+        assertArrayEquals(new long[] {2, 4, 3, 0}, batch.inputIds()[0]);
+        assertArrayEquals(new long[] {2, 4, 5, 3}, batch.inputIds()[1]);
+        assertArrayEquals(new long[] {1, 1, 1, 0}, batch.attentionMask()[0]);
+        assertArrayEquals(new long[] {1, 1, 1, 1}, batch.attentionMask()[1]);
+    }
+
+    @Test
+    void tokenTypeIdsAreAllZero(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer.Batch batch = toy(dir).encodeBatch(List.of("play", "playing"), 512);
+        for (long[] row : batch.tokenTypeIds()) {
+            for (long value : row) {
+                assertEquals(0L, value);
+            }
+        }
+    }
+
+    @Test
+    void rejectsAnEmptyBatch(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer tokenizer = toy(dir);
+        assertThrows(IllegalArgumentException.class, () -> tokenizer.encodeBatch(List.of(), 512));
+    }
+
+    // ---- vocabulary loading ----
+
+    @Test
+    void rejectsAVocabularyWithoutSpecialTokens(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("vocab.txt");
+        Files.write(file, List.of("play", "##ing"), StandardCharsets.UTF_8);
+        ModelException e = assertThrows(ModelException.class, () -> WordPieceTokenizer.fromVocab(file, true));
+        assertTrue(e.getMessage().contains("[CLS]"), e.getMessage());
+    }
+
+    @Test
+    void rejectsAnEmptyVocabulary(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("vocab.txt");
+        Files.write(file, List.of(), StandardCharsets.UTF_8);
+        assertThrows(ModelException.class, () -> WordPieceTokenizer.fromVocab(file, true));
+    }
+
+    @Test
+    void reportsAMissingVocabularyFile(@TempDir Path dir) {
+        Path missing = dir.resolve("absent.txt");
+        assertThrows(UncheckedIOException.class, () -> WordPieceTokenizer.fromVocab(missing, true));
+    }
+
+    // ---- parity with the reference implementation ----
+
+    /**
+     * Expected ids were produced by Hugging Face {@code tokenizers} 0.22.2 from the {@code tokenizer.json}
+     * of BAAI/bge-small-en-v1.5 at the revision {@link OnnxModel#BGE_SMALL_EN_V15} pins, against the
+     * vocabulary vendored in {@code src/test/resources/vocab}. They are not this implementation's own
+     * output recorded after the fact: these cases are what proves the pure-Java tokenizer can stand in for
+     * the Rust one, so they must keep matching exactly.
+     */
+    static Stream<Parity> parityCases() {
+        return Stream.of(
+            parity("unaffordable embeddings",
+                    101, 14477, 4246, 8551, 3085, 7861, 8270, 4667, 2015, 102),
+            parity("Represent this sentence for searching relevant passages: how do I rotate API keys",
+                    101, 5050, 2023, 6251, 2005, 6575, 7882, 13768, 1024, 2129, 2079, 1045, 24357, 17928, 6309, 102),
+            parity("ERR_4521: disk full",
+                    101, 9413, 2099, 1035, 3429, 17465, 1024, 9785, 2440, 102),
+            parity("naive na\u00efve CAF\u00c9 caf\u00e9",
+                    101, 15743, 15743, 7668, 7668, 102),
+            parity("Lucene's BM25 (k1=1.2, b=0.75)!",
+                    101, 19913, 2638, 1005, 1055, 1038, 2213, 17788, 1006, 1047, 2487, 1027, 1015, 1012, 1016, 1010, 1038, 1027, 1014, 1012, 4293, 1007, 999, 102),
+            parity("\u691c\u7d22 engine \u691c\u7d22",
+                    101, 100, 100, 3194, 100, 100, 102),
+            parity("https://example.com/a/b?c=d&e=f",
+                    101, 16770, 1024, 1013, 1013, 2742, 1012, 4012, 1013, 1037, 1013, 1038, 1029, 1039, 1027, 1040, 1004, 1041, 1027, 1042, 102),
+            parity("a".repeat(150),
+                    101, 100, 102),
+            parity("zzzqqqxwv unpronounceable",
+                    101, 1062, 13213, 4160, 4160, 4160, 2595, 2860, 2615, 4895, 21572, 3630, 17457, 3085, 102),
+            parity("  leading and trailing   whitespace  ",
+                    101, 2877, 1998, 12542, 12461, 15327, 102),
+            parity("e-mail co-operate state-of-the-art",
+                    101, 1041, 1011, 5653, 2522, 1011, 5452, 2110, 1011, 1997, 1011, 1996, 1011, 2396, 102),
+            parity("100,000.50 USD",
+                    101, 2531, 1010, 2199, 1012, 2753, 13751, 102),
+            parity("\u00e9\u0301 combining accents",
+                    101, 1041, 11566, 24947, 102),
+            parity("emoji \ud83d\ude00 test",
+                    101, 7861, 29147, 2072, 100, 3231, 102)        );
+    }
+
+    record Parity(String text, int[] expectedIds) {
+        @Override
+        public String toString() { // readable test names in reports
+            String flat = text.length() > 40 ? text.substring(0, 40) + "..." : text;
+            return flat.replace('\n', ' ');
+        }
+    }
+
+    private static Parity parity(String text, int... expectedIds) {
+        return new Parity(text, expectedIds);
+    }
+
+    @ParameterizedTest
+    @MethodSource("parityCases")
+    void matchesTheReferenceTokenizer(Parity testCase) {
+        assertArrayEquals(testCase.expectedIds(), realTokenizer().encode(testCase.text(), 512));
+    }
+
+    @Test
+    void loadsTheRealVocabulary() {
+        assertEquals(30522, realTokenizer().vocabSize());
+    }
+
+    private static WordPieceTokenizer realTokenizer() {
+        URL resource = WordPieceTokenizerTest.class.getResource("/vocab/bge-small-en-v1.5-vocab.txt");
+        if (resource == null) {
+            throw new IllegalStateException("Vendored vocabulary is missing from the test classpath");
+        }
+        try {
+            return WordPieceTokenizer.fromVocab(Path.of(resource.toURI()), true);
+        } catch (java.net.URISyntaxException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

@@ -26,6 +26,10 @@
     </dependency>
     <dependency>
       <groupId>dev.needle</groupId>
+      <artifactId>needle-onnx</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.needle</groupId>
       <artifactId>needle-eval</artifactId>
     </dependency>
     <dependency>
@@ -61,6 +65,17 @@
                     <exclude>META-INF/*.RSA</exclude>
                     <exclude>META-INF/MANIFEST.MF</exclude>
                     <exclude>module-info.class</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <!--
+                    ONNX Runtime ships debug symbols next to each native library: 150 MB of the jar's
+                    274 MB, never loaded at runtime. Dropping them roughly halves `needle.jar`.
+                  -->
+                  <artifact>com.microsoft.onnxruntime:onnxruntime</artifact>
+                  <excludes>
+                    <exclude>**/*.dSYM/**</exclude>
+                    <exclude>**/*.pdb</exclude>
                   </excludes>
                 </filter>
               </filters>

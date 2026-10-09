@@ -78,6 +78,14 @@ final class EvalCommand implements Callable<Integer> {
         Evaluator evaluator = new Evaluator(ks, warmup); // validates ks and warmup before any work
 
         Embedder embedder = options.build();
+        try {
+            return evaluate(queries, evaluator, embedder);
+        } finally {
+            EmbedderOptions.release(embedder);
+        }
+    }
+
+    private int evaluate(List<EvalQuery> queries, Evaluator evaluator, Embedder embedder) throws IOException {
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         List<EvalReport> reports = new ArrayList<>();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)

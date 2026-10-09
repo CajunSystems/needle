@@ -1,6 +1,7 @@
 package dev.needle.cli;
 
 import dev.needle.api.model.Document;
+import dev.needle.api.spi.Embedder;
 import dev.needle.core.Needle;
 import dev.needle.ingest.FileSystemSource;
 import java.nio.file.Files;
@@ -37,6 +38,16 @@ final class IndexCommand implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
+        // Mirrors query/eval: a bad flag or a mismatched index is a message and exit 2, not a stack trace.
+        try {
+            return index();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            System.err.println(e.getMessage());
+            return 2;
+        }
+    }
+
+    private int index() throws Exception {
         if (!Files.exists(source)) {
             System.err.println("No such path: " + source);
             return 2;
@@ -45,7 +56,8 @@ final class IndexCommand implements Callable<Integer> {
             Files.createDirectories(options.indexDir.getParent());
         }
         Set<String> seen = new HashSet<>();
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build()).build();
+        Embedder embedder = options.build();
+        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(embedder).build();
                 Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
                         p -> System.err.println("skipped (not UTF-8): " + p)).documents()) {
             // Stream in batches so a large corpus is never held in memory at once.
@@ -74,6 +86,8 @@ final class IndexCommand implements Callable<Integer> {
             }
             System.out.printf("Indexed %d documents -> %d chunks in %s%s%n", seen.size(), needle.chunkCount(),
                     options.indexDir, prune ? " (pruned " + pruned + ")" : "");
+        } finally {
+            EmbedderOptions.release(embedder);
         }
         return 0;
     }
