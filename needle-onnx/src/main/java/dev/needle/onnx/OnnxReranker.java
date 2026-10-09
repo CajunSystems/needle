@@ -79,9 +79,10 @@ public final class OnnxReranker implements Reranker, AutoCloseable {
     /** Relevance of each passage to the query, in input order; higher is more relevant. */
     public float[] score(String query, List<String> passages) {
         float[] scores = new float[passages.size()];
+        int[] queryIds = bert.tokenizer().tokenize(query); // once, not once per batch
         for (int from = 0; from < passages.size(); from += batchSize) {
             List<String> slice = passages.subList(from, Math.min(from + batchSize, passages.size()));
-            WordPieceTokenizer.PairBatch batch = bert.tokenizer().encodePairBatch(query, slice, maxTokens);
+            WordPieceTokenizer.PairBatch batch = bert.tokenizer().encodePairBatch(queryIds, slice, maxTokens);
             Object value = bert.run(batch.inputIds(), batch.attentionMask(), batch.tokenTypeIds());
             if (!(value instanceof float[][] logits) || logits.length != slice.size()
                     || (logits.length > 0 && logits[0].length != 1)) {
@@ -90,6 +91,11 @@ public final class OnnxReranker implements Reranker, AutoCloseable {
                         + " may not be a single-label cross-encoder");
             }
             for (int i = 0; i < logits.length; i++) {
+                // Sorting puts NaN above every real score, so one bad logit would take rank 1.
+                if (!Float.isFinite(logits[i][0])) {
+                    throw new ModelException(model.id() + " produced a non-finite score (" + logits[i][0]
+                            + ") for passage " + (from + i) + "; the model or its input is broken");
+                }
                 scores[from + i] = logits[i][0];
             }
         }

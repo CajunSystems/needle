@@ -129,10 +129,21 @@ public final class WordPieceTokenizer {
      * tensors whose {@code tokenTypeIds} mark the passage segment with 1.
      */
     public PairBatch encodePairBatch(String first, List<String> seconds, int maxTokens) {
+        return encodePairBatch(tokenize(first), seconds, maxTokens);
+    }
+
+    /**
+     * As {@link #encodePairBatch(String, List, int)}, with the first text already {@link #tokenize tokenized},
+     * so a caller scoring one query in several batches tokenizes it once.
+     */
+    public PairBatch encodePairBatch(int[] first, List<String> seconds, int maxTokens) {
         if (seconds.isEmpty()) {
             throw new IllegalArgumentException("Cannot encode an empty batch");
         }
-        List<Integer> query = pieces(first);
+        List<Integer> query = new ArrayList<>(first.length);
+        for (int id : first) {
+            query.add(id);
+        }
         int[][] rows = new int[seconds.size()][];
         int[] firstSegment = new int[seconds.size()];
         for (int i = 0; i < seconds.size(); i++) {
@@ -248,6 +259,11 @@ public final class WordPieceTokenizer {
     /** WordPiece ids of a text, without special tokens or truncation. */
     private List<Integer> pieces(String text) {
         return wordPiece(basicTokenize(text));
+    }
+
+    /** WordPiece ids of a text, without special tokens or truncation. */
+    public int[] tokenize(String text) {
+        return pieces(text).stream().mapToInt(Integer::intValue).toArray();
     }
 
     /**

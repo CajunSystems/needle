@@ -154,6 +154,18 @@ class WordPieceTokenizerTest {
     }
 
     @Test
+    void aPreTokenizedQueryEncodesLikeTheText(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer tokenizer = toy(dir);
+        WordPieceTokenizer.PairBatch fromText = tokenizer.encodePairBatch("the playing", List.of("play"), 512);
+        WordPieceTokenizer.PairBatch fromIds =
+                tokenizer.encodePairBatch(tokenizer.tokenize("the playing"), List.of("play"), 512);
+
+        assertArrayEquals(fromText.inputIds()[0], fromIds.inputIds()[0]);
+        assertArrayEquals(fromText.tokenTypeIds()[0], fromIds.tokenTypeIds()[0]);
+        assertArrayEquals(new int[] {9, 4, 5}, tokenizer.tokenize("the playing"));
+    }
+
+    @Test
     void rejectsMaxTokensWithNoRoomForPairSpecialTokens(@TempDir Path dir) throws IOException {
         WordPieceTokenizer tokenizer = toy(dir);
         assertThrows(IllegalArgumentException.class, () -> tokenizer.encodePair("play", "play", 2));

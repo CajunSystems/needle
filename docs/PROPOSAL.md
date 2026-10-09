@@ -105,11 +105,13 @@ Notes from (3b):
 - **Pair encoding matches the reference exactly**, including `longest_first` truncation, and the Java
   logits match onnxruntime in Python to 1e-3, so ranking differences can only come from the model.
 - **Scores are raw logits**, the model's declared activation; they are only compared within one list.
-- **Measured: no significant gain on SciFact.** HYBRID (bge-small) nDCG@10 0.705 -> 0.710 with rerank
-  depth 50, 300 queries; paired bootstrap 95% CI [-0.024, +0.034]; p50 latency 5.5 ms -> 2.3 s on 2
-  CPU threads. The reranker therefore stays opt-in. Next candidates to measure: a larger WordPiece
-  cross-encoder (MiniLM-L12), lower depths, and other query styles (web questions) where MS MARCO
-  training should transfer better.
+- **Measured on SciFact: inconclusive.** HYBRID (bge-small) nDCG@10 0.705 -> 0.710 with rerank depth 50,
+  300 queries; paired bootstrap 95% CI [-0.024, +0.034]. No metric moved significantly (nDCG@1, MRR@10
+  and recall@10 intervals also span zero), and the set can only detect about 0.04 nDCG@10, so a gain of
+  up to ~0.03 is not ruled out. p50 latency 5.5 ms -> 2.3 s on 2 CPU threads (both excluding ~10 ms of
+  query embedding). The index used default chunking (1,000 chars), which split abstracts into ~2 chunks,
+  so the reranker read fragments. The reranker stays opt-in. Next to measure: whole-abstract chunks,
+  depths 10/20, a larger WordPiece cross-encoder (MiniLM-L12), and web-style queries.
 - **`NEEDLE_ONNX_THREADS`** caps ONNX Runtime's threads. The default, one per core, is fastest but
   ran a laptop hot for the whole 20-minute SciFact index build.
 

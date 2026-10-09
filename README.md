@@ -121,12 +121,24 @@ are reachable through `--reranker http`. A reranker writes nothing into the inde
 on, off or changed without re-indexing.
 
 Measured on [BEIR SciFact](https://github.com/beir-cellar/beir) (5,183 abstracts, 300 test queries),
-HYBRID with the ONNX embedder, depth 50, 2 threads on a 2019 Intel i7: nDCG@10 0.705 -> 0.710, nDCG@1
-0.587 -> 0.603, recall@10 0.837 -> 0.826 - none of it distinguishable from noise (paired bootstrap 95%
-intervals all span zero; 54 queries better, 51 worse). p50 latency went from 5.5 ms to 2.3 s. A small
-MS MARCO model does not add much on top of bge-small hybrid retrieval for scientific claims; it may do
-better on web-style questions or over a weaker first stage. `needle eval --reranker onnx` answers that
-for your data, and `--rerank-depth` trades quality for latency roughly linearly.
+HYBRID with the ONNX embedder, rerank depth 50, 2 threads on a 2019 Intel i7:
+
+| metric | HYBRID | +rerank | difference, paired bootstrap 95% CI |
+|---|---|---|---|
+| nDCG@1 | 0.587 | 0.603 | +0.017 [-0.030, +0.067] |
+| nDCG@10 | 0.705 | 0.710 | +0.005 [-0.024, +0.034] |
+| MRR@10 | 0.672 | 0.683 | +0.011 [-0.023, +0.046] |
+| recall@10 | 0.837 | 0.826 | -0.011 [-0.041, +0.019] |
+| p50 latency | 5.5 ms | 2.3 s | |
+
+No difference is significant at n=300: per query, 54 improved and 51 got worse on nDCG@10. That is an
+inconclusive result, not evidence of a small effect: this set can only detect a change of about 0.04
+nDCG@10, and its interval still allows a gain of up to about 0.03. Two caveats on the setup: the index
+used the default chunking (1,000 characters, 150 overlap), which split the abstracts into ~2 chunks each,
+so the reranker scored fragments rather than whole abstracts; and both latencies exclude query embedding
+(~10 ms). Latency grows roughly linearly with `--rerank-depth` (about 46 ms per candidate here); quality
+at other depths has not been measured. `needle eval --reranker onnx` shows what reranking does for your
+data.
 
 A remote reranker works the same way. Any Cohere/Jina/vLLM-style `/rerank` endpoint works:
 

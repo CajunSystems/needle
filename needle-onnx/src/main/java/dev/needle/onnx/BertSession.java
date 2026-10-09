@@ -43,6 +43,8 @@ final class BertSession implements AutoCloseable {
      */
     static BertSession load(HubModel model, String onnxPath, String vocabPath, boolean lowercase,
             Path modelDir, ModelCache cache, int threads) {
+        // Resolved before any I/O, so a bad NEEDLE_ONNX_THREADS fails without waiting on a download.
+        int resolvedThreads = threads > 0 ? threads : threadsFromEnvironment();
         Path onnx;
         Path vocab;
         if (modelDir != null) {
@@ -57,7 +59,7 @@ final class BertSession implements AutoCloseable {
 
         WordPieceTokenizer tokenizer = WordPieceTokenizer.fromVocab(vocab, lowercase);
         OrtEnvironment environment = OrtEnvironment.getEnvironment();
-        OrtSession session = openSession(environment, onnx, threads > 0 ? threads : threadsFromEnvironment());
+        OrtSession session = openSession(environment, onnx, resolvedThreads);
         Set<String> inputs = session.getInputNames();
         if (!inputs.contains(INPUT_IDS) || !inputs.contains(ATTENTION_MASK)) {
             // The caller never receives an object to close, so the session must be released here.
