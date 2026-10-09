@@ -101,8 +101,8 @@ Notes from (3a):
 - **Tokenization is pure Java, not a binding.** The Rust `tokenizers` library reaches the JVM through DJL,
   whose native coverage is narrower than ONNX Runtime's (no Intel macOS build since 0.29.0). A WordPiece
   implementation is a few hundred lines and is tested for exact parity with the reference on the awkward
-  cases (accents, CJK, combining marks, over-long words), so the module needs one native dependency
-  rather than two.
+  cases (accents, CJK, combining marks, over-long words, line breaks, no-break spaces, format characters),
+  so the module needs one native dependency rather than two.
 - **ONNX Runtime is pinned to 1.23.0**, the last release that publishes `osx-x64` natives; 1.25+ cannot
   load on an Intel Mac at all. CI runs the current release on Linux as well, so the pin stays a
   packaging decision rather than an assumption that newer versions still work.

@@ -4,6 +4,8 @@ import dev.needle.api.model.Document;
 import dev.needle.api.spi.Embedder;
 import dev.needle.core.Needle;
 import dev.needle.ingest.FileSystemSource;
+import dev.needle.onnx.ModelException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -41,8 +43,11 @@ final class IndexCommand implements Callable<Integer> {
         // Mirrors query/eval: a bad flag or a mismatched index is a message and exit 2, not a stack trace.
         try {
             return index();
-        } catch (IllegalArgumentException | IllegalStateException e) {
+        } catch (IllegalArgumentException | IllegalStateException | ModelException e) {
             System.err.println(e.getMessage());
+            return 2;
+        } catch (UncheckedIOException e) {
+            System.err.println("I/O error: " + e.getMessage());
             return 2;
         }
     }
@@ -52,6 +57,7 @@ final class IndexCommand implements Callable<Integer> {
             System.err.println("No such path: " + source);
             return 2;
         }
+        options.validate(); // a rejected flag must not leave directories behind
         if (options.indexDir.getParent() != null) {
             Files.createDirectories(options.indexDir.getParent());
         }

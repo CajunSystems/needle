@@ -116,7 +116,6 @@ public final class WordPieceTokenizer {
         }
         long[][] ids = new long[rows.length][width];
         long[][] mask = new long[rows.length][width];
-        long[][] types = new long[rows.length][width];
         for (int r = 0; r < rows.length; r++) {
             for (int c = 0; c < width; c++) {
                 boolean real = c < rows[r].length;
@@ -124,16 +123,11 @@ public final class WordPieceTokenizer {
                 mask[r][c] = real ? 1L : 0L;
             }
         }
-        return new Batch(ids, mask, types);
+        return new Batch(ids, mask);
     }
 
-    /**
-     * Token ids and the masks that go with them.
-     *
-     * @param tokenTypeIds all zeros - Needle encodes single texts, never sentence pairs - but BERT graphs
-     *                     declare the input, so it is materialised here rather than at every call site
-     */
-    public record Batch(long[][] inputIds, long[][] attentionMask, long[][] tokenTypeIds) {
+    /** Token ids and the attention mask that goes with them. */
+    public record Batch(long[][] inputIds, long[][] attentionMask) {
 
         public int size() {
             return inputIds.length;
@@ -151,10 +145,13 @@ public final class WordPieceTokenizer {
     private List<String> basicTokenize(String text) {
         StringBuilder cleaned = new StringBuilder(text.length());
         text.codePoints().forEach(cp -> {
-            if (cp == 0 || cp == 0xFFFD || Character.getType(cp) == Character.CONTROL) {
+            // Same order as the reference: drop control characters first (which in Java's view include
+            // \t, \n and \r, so those must be exempt or words either side of a line break would merge),
+            // then map every kind of whitespace to a plain space.
+            if (cp == 0 || cp == 0xFFFD || isControl(cp)) {
                 return;
             }
-            if (Character.isWhitespace(cp) || cp == 0x200B) {
+            if (isWhitespace(cp)) {
                 cleaned.append(' ');
             } else if (isCjk(cp)) {
                 cleaned.append(' ').appendCodePoint(cp).append(' ');
@@ -236,6 +233,26 @@ public final class WordPieceTokenizer {
             }
         }
         return ids;
+    }
+
+    /** Any "other" category ({@code Cc Cf Cn Co Cs}) except tab, newline and carriage return. */
+    private static boolean isControl(int cp) {
+        if (cp == '\t' || cp == '\n' || cp == '\r') {
+            return false;
+        }
+        return switch (Character.getType(cp)) {
+            case Character.CONTROL, Character.FORMAT, Character.UNASSIGNED, Character.PRIVATE_USE,
+                    Character.SURROGATE -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Unicode whitespace. {@code Character.isWhitespace} alone excludes the no-break spaces, which are
+     * common in text extracted from HTML; {@code isSpaceChar} covers every {@code Zs Zl Zp} character.
+     */
+    private static boolean isWhitespace(int cp) {
+        return Character.isWhitespace(cp) || Character.isSpaceChar(cp);
     }
 
     /** ASCII punctuation plus every Unicode punctuation category, matching the reference's definition. */

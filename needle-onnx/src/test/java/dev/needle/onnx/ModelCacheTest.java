@@ -180,6 +180,45 @@ class ModelCacheTest {
     }
 
     @Test
+    void downloadsAgainWhenACachedFileNoLongerMatchesItsDigest(@TempDir Path root) throws IOException {
+        OnnxModel model = testModel();
+        Path dir = cache(root).ensure(model);
+        int afterFirst = requests.get();
+        Files.writeString(dir.resolve("model.onnx"), "corrupted on disk");
+
+        cache(root).ensure(model);
+
+        assertEquals(ONNX_BODY, Files.readString(dir.resolve("model.onnx")));
+        assertEquals(afterFirst + 1, requests.get(), "only the bad file is fetched again");
+    }
+
+    @Test
+    void offlineRefusesACachedFileThatFailsVerification(@TempDir Path root) throws IOException {
+        OnnxModel model = testModel();
+        Path dir = cache(root).ensure(model);
+        int afterFirst = requests.get();
+        Files.writeString(dir.resolve("model.onnx"), "corrupted on disk");
+        ModelCache offline = new ModelCache(root, endpoint, true);
+
+        ModelException e = assertThrows(ModelException.class, () -> offline.ensure(model));
+
+        assertTrue(e.getMessage().contains("NEEDLE_OFFLINE"), e.getMessage());
+        assertEquals(afterFirst, requests.get());
+    }
+
+    @Test
+    void acceptsCorrectFilesCopiedInByHand(@TempDir Path root) throws IOException {
+        OnnxModel model = testModel();
+        ModelCache offline = new ModelCache(root, endpoint, true);
+        Path dir = Files.createDirectories(offline.directoryFor(model));
+        Files.writeString(dir.resolve("model.onnx"), ONNX_BODY);
+        Files.writeString(dir.resolve("vocab.txt"), VOCAB_BODY);
+
+        assertEquals(dir, offline.ensure(model)); // verified by digest, no marker needed
+        assertEquals(0, requests.get());
+    }
+
+    @Test
     void downloadsFilesWithNoPinnedDigest(@TempDir Path root) throws IOException {
         // A caller-defined model may omit digests; the download must still work, just unverified.
         OnnxModel unpinned = new OnnxModel("tiny", "acme/tiny", "rev1", "onnx/model.onnx", "vocab.txt",

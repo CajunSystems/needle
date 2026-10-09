@@ -128,16 +128,6 @@ class WordPieceTokenizerTest {
     }
 
     @Test
-    void tokenTypeIdsAreAllZero(@TempDir Path dir) throws IOException {
-        WordPieceTokenizer.Batch batch = toy(dir).encodeBatch(List.of("play", "playing"), 512);
-        for (long[] row : batch.tokenTypeIds()) {
-            for (long value : row) {
-                assertEquals(0L, value);
-            }
-        }
-    }
-
-    @Test
     void rejectsAnEmptyBatch(@TempDir Path dir) throws IOException {
         WordPieceTokenizer tokenizer = toy(dir);
         assertThrows(IllegalArgumentException.class, () -> tokenizer.encodeBatch(List.of(), 512));
@@ -204,14 +194,40 @@ class WordPieceTokenizerTest {
             parity("\u00e9\u0301 combining accents",
                     101, 1041, 11566, 24947, 102),
             parity("emoji \ud83d\ude00 test",
-                    101, 7861, 29147, 2072, 100, 3231, 102)        );
+                    101, 7861, 29147, 2072, 100, 3231, 102),
+            // Line breaks and tabs separate words; Java calls them control characters, the reference doesn't.
+            parity("rotation\npolicy",
+                    101, 9963, 3343, 102),
+            parity("rotation\tpolicy\r\nnext",
+                    101, 9963, 3343, 2279, 102),
+            // No-break and other Zs/Zl/Zp spaces are whitespace too.
+            parity("api\u00a0keys",
+                    101, 17928, 6309, 102),
+            parity("a\u2007b\u202fc",
+                    101, 1037, 1038, 1039, 102),
+            parity("\u3000wide\u3000space",
+                    101, 2898, 2686, 102),
+            parity("a\u2028b\u2029c",
+                    101, 1037, 1038, 1039, 102),
+            // Every Cc/Cf/Co character is deleted outright, joining its neighbours: soft hyphen,
+            // zero-width space and joiner, word joiner, NEL, private use.
+            parity("co\u00adoperate",
+                    101, 17654, 102),
+            parity("foo\u200bbar",
+                    101, 29379, 8237, 102),
+            parity("x\u200dy\u2060z",
+                    101, 1060, 2100, 2480, 102),
+            parity("a\u0085b",
+                    101, 11113, 102),
+            parity("\ue000x",
+                    101, 1060, 102));
     }
 
     record Parity(String text, int[] expectedIds) {
         @Override
         public String toString() { // readable test names in reports
             String flat = text.length() > 40 ? text.substring(0, 40) + "..." : text;
-            return flat.replace('\n', ' ');
+            return flat.replaceAll("\\s", " ");
         }
     }
 

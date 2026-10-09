@@ -64,7 +64,8 @@ final class EvalCommand implements Callable<Integer> {
         }
         try {
             return evaluate();
-        } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException e) {
+        } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException
+                | dev.needle.onnx.ModelException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {

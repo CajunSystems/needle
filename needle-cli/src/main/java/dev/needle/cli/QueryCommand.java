@@ -43,8 +43,12 @@ final class QueryCommand implements Callable<Integer> {
     public Integer call() {
         try {
             return search();
-        } catch (IllegalStateException | IllegalArgumentException | dev.needle.embed.RerankException e) {
+        } catch (IllegalStateException | IllegalArgumentException | dev.needle.embed.RerankException
+                | dev.needle.onnx.ModelException e) {
             System.err.println(e.getMessage());
+            return 2;
+        } catch (java.io.UncheckedIOException e) {
+            System.err.println("I/O error: " + e.getMessage());
             return 2;
         }
     }

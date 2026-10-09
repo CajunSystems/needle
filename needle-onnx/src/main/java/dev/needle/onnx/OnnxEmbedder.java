@@ -61,24 +61,37 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
 
         this.tokenizer = WordPieceTokenizer.fromVocab(vocab, b.model.lowercase());
         this.environment = OrtEnvironment.getEnvironment();
-        try {
-            OrtSession.SessionOptions options = new OrtSession.SessionOptions();
-            if (b.threads > 0) {
-                options.setIntraOpNumThreads(b.threads);
-            }
-            this.session = environment.createSession(onnx.toString(), options);
-        } catch (OrtException e) {
-            throw new ModelException("Cannot load ONNX model " + onnx + ": " + e.getMessage(), e);
-        }
+        this.session = openSession(environment, onnx, b.threads);
         this.inputNames = session.getInputNames();
         if (!inputNames.contains(INPUT_IDS) || !inputNames.contains(ATTENTION_MASK)) {
+            // The caller never receives an embedder to close, so the ~130 MB session must be released here.
+            closeQuietly(session);
             throw new ModelException("ONNX model " + onnx + " does not look like a BERT encoder; expected inputs "
                     + INPUT_IDS + " and " + ATTENTION_MASK + ", found " + inputNames);
         }
     }
 
+    private static OrtSession openSession(OrtEnvironment environment, Path onnx, int threads) {
+        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+            if (threads > 0) {
+                options.setIntraOpNumThreads(threads);
+            }
+            return environment.createSession(onnx.toString(), options);
+        } catch (OrtException e) {
+            throw new ModelException("Cannot load ONNX model " + onnx + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static void closeQuietly(OrtSession session) {
+        try {
+            session.close();
+        } catch (OrtException ignored) {
+            // Already failing with a more useful message.
+        }
+    }
+
     private static Path resolveLocal(Path dir, String repoPath) {
-        Path flat = dir.resolve(repoPath.substring(repoPath.lastIndexOf('/') + 1));
+        Path flat = dir.resolve(ModelCache.fileName(repoPath));
         if (Files.isRegularFile(flat)) {
             return flat;
         }
@@ -132,7 +145,10 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
             inputs.put(INPUT_IDS, OnnxTensor.createTensor(environment, batch.inputIds()));
             inputs.put(ATTENTION_MASK, OnnxTensor.createTensor(environment, batch.attentionMask()));
             if (inputNames.contains(TOKEN_TYPE_IDS)) {
-                inputs.put(TOKEN_TYPE_IDS, OnnxTensor.createTensor(environment, batch.tokenTypeIds()));
+                // All zeros: Needle encodes single texts, never sentence pairs, but BERT graphs often
+                // declare the input anyway.
+                inputs.put(TOKEN_TYPE_IDS, OnnxTensor.createTensor(environment,
+                        new long[batch.size()][batch.width()]));
             }
             try (OrtSession.Result result = session.run(inputs)) {
                 Object value = result.get(0).getValue();

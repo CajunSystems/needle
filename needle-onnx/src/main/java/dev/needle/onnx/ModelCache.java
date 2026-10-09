@@ -15,7 +15,10 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -26,6 +29,12 @@ import java.util.Objects;
  * against the digests pinned in {@link OnnxModel}, written through a temporary file so an interrupted
  * download never leaves a half-written model that looks valid, and never repeated once cached - so only
  * the first run touches the network, and indexing or querying offline afterwards works.
+ *
+ * <p>Cached files are re-verified too, not trusted because they exist: a file replaced by hand, cut short
+ * by an interrupted copy, or corrupted on disk would otherwise fail later with an obscure ONNX Runtime
+ * error, or worse, load and embed with the wrong weights. Hashing the default model takes a fraction of a
+ * second, so the digest is recorded in a {@code .verified} marker beside the file together with its size
+ * and modification time, and the file is only hashed again when either changes.
  *
  * <p>Cache root resolution, in order: the explicit constructor argument, {@code $NEEDLE_CACHE_DIR},
  * then {@code ~/.needle/models}. Set {@code $NEEDLE_OFFLINE=1} to fail instead of downloading, and
@@ -76,14 +85,34 @@ public final class ModelCache {
 
     /**
      * Ensures every file of {@code model} is present and verified, and returns the directory holding
-     * them. Safe to call repeatedly; after the first success it only hashes nothing and does no I/O
-     * beyond an existence check.
+     * them. Safe to call repeatedly; once verified, a file that has not changed costs a stat and a read of
+     * its marker. A cached file whose digest no longer matches is downloaded again, or refused offline.
      */
     public Path ensure(OnnxModel model) {
         Objects.requireNonNull(model, "model");
         Path dir = directoryFor(model);
+        List<String> missing = new ArrayList<>();
         for (String file : model.files()) {
-            ensureFile(model, dir, file);
+            if (!isCachedAndValid(model, file)) {
+                missing.add(file);
+            }
+        }
+        if (missing.isEmpty()) {
+            return dir;
+        }
+        if (offline) {
+            throw new ModelException("NEEDLE_OFFLINE=1 but " + resolve(model, missing.get(0)) + " is not cached "
+                    + "(or failed verification). Run once with network access, or copy a prepared model "
+                    + "directory there and pass it as the model directory.");
+        }
+        // One client for every file, so they share a connection and the redirect to the CDN.
+        try (HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(CONNECT_TIMEOUT)
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build()) {
+            for (String file : missing) {
+                download(http, model, dir, file);
+            }
         }
         return dir;
     }
@@ -95,25 +124,70 @@ public final class ModelCache {
 
     /** The local path of one repo-relative file, flattened so {@code onnx/model.onnx} needs no subdirectory. */
     public Path resolve(OnnxModel model, String repoPath) {
-        return directoryFor(model).resolve(repoPath.substring(repoPath.lastIndexOf('/') + 1));
+        return directoryFor(model).resolve(fileName(repoPath));
     }
 
-    private void ensureFile(OnnxModel model, Path dir, String repoPath) {
+    /**
+     * The flat file name a repo-relative path is stored under. A model directory given in place of the
+     * cache uses the same rule, so one copied out of the cache resolves unchanged.
+     */
+    static String fileName(String repoPath) {
+        return repoPath.substring(repoPath.lastIndexOf('/') + 1);
+    }
+
+    private static Path markerFor(Path file) {
+        return file.resolveSibling("." + file.getFileName() + ".verified");
+    }
+
+    /**
+     * True if the file is present and matches its pinned digest. A file with no pinned digest cannot be
+     * checked and is trusted as it is. A file that fails is deleted, so it is fetched again.
+     */
+    private boolean isCachedAndValid(OnnxModel model, String repoPath) {
         Path target = resolve(model, repoPath);
-        if (Files.isRegularFile(target)) {
-            return;
+        if (!Files.isRegularFile(target)) {
+            return false;
         }
-        if (offline) {
-            throw new ModelException("NEEDLE_OFFLINE=1 but " + target + " is not cached. Run once with network "
-                    + "access, or copy a prepared model directory there and pass it as the model directory.");
+        String expected = model.sha256().get(repoPath);
+        if (expected == null) {
+            return true;
         }
+        Path marker = markerFor(target);
+        try {
+            String stamp = stamp(target, expected);
+            if (Files.isRegularFile(marker) && Files.readString(marker).equals(stamp)) {
+                return true;
+            }
+            String actual = sha256(target);
+            if (expected.equalsIgnoreCase(actual)) {
+                Files.writeString(marker, stamp);
+                return true;
+            }
+            System.err.println("needle: cached " + target + " does not match its pinned sha256 (expected "
+                    + expected + ", found " + actual + "); discarding it");
+            Files.deleteIfExists(marker);
+            Files.delete(target);
+            return false;
+        } catch (IOException e) {
+            throw new ModelException("Cannot verify cached " + target + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** What a marker records: the verified digest plus enough metadata to notice the file changing. */
+    private static String stamp(Path file, String digest) throws IOException {
+        return digest.toLowerCase(Locale.ROOT) + " " + Files.size(file) + " "
+                + Files.getLastModifiedTime(file).toMillis();
+    }
+
+    private void download(HttpClient http, OnnxModel model, Path dir, String repoPath) {
+        Path target = resolve(model, repoPath);
         URI uri = URI.create(endpoint + "/" + model.repo() + "/resolve/" + model.revision() + "/" + repoPath);
         String expected = model.sha256().get(repoPath);
         try {
             Files.createDirectories(dir);
             Path part = Files.createTempFile(dir, target.getFileName() + ".", ".part");
             try {
-                String actual = download(uri, part, repoPath);
+                String actual = fetch(http, uri, part, repoPath);
                 if (expected != null && !expected.equalsIgnoreCase(actual)) {
                     throw new ModelException("Checksum mismatch for " + uri + System.lineSeparator()
                             + "  expected sha256 " + expected + System.lineSeparator()
@@ -121,6 +195,9 @@ public final class ModelCache {
                             + "The file served does not match the pinned revision. Nothing was cached.");
                 }
                 move(part, target);
+                if (expected != null) {
+                    Files.writeString(markerFor(target), stamp(target, expected));
+                }
             } finally {
                 Files.deleteIfExists(part);
             }
@@ -141,27 +218,23 @@ public final class ModelCache {
     }
 
     /** Streams the response to {@code target} and returns its SHA-256, so the file is hashed as it arrives. */
-    private String download(URI uri, Path target, String label) throws IOException, InterruptedException {
-        try (HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build()) {
-            HttpRequest request = HttpRequest.newBuilder(uri).timeout(REQUEST_TIMEOUT).GET().build();
-            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
-                try (InputStream body = response.body()) {
-                    body.readAllBytes(); // drain so the connection can be reused/closed cleanly
-                }
-                throw new ModelException("Download of " + uri + " failed with HTTP " + response.statusCode());
+    private static String fetch(HttpClient http, URI uri, Path target, String label)
+            throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(uri).timeout(REQUEST_TIMEOUT).GET().build();
+        HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() != 200) {
+            try (InputStream body = response.body()) {
+                body.readAllBytes(); // drain so the connection can be reused/closed cleanly
             }
-            long total = response.headers().firstValueAsLong("content-length").orElse(-1);
-            MessageDigest digest = sha256();
-            try (DigestInputStream in = new DigestInputStream(response.body(), digest);
-                    OutputStream out = Files.newOutputStream(target)) {
-                copyWithProgress(in, out, total, label);
-            }
-            return HexFormat.of().formatHex(digest.digest());
+            throw new ModelException("Download of " + uri + " failed with HTTP " + response.statusCode());
         }
+        long total = response.headers().firstValueAsLong("content-length").orElse(-1);
+        MessageDigest digest = sha256();
+        try (DigestInputStream in = new DigestInputStream(response.body(), digest);
+                OutputStream out = Files.newOutputStream(target)) {
+            copyWithProgress(in, out, total, label);
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /**
@@ -192,6 +265,14 @@ public final class ModelCache {
         if (report) {
             System.err.println("needle: downloaded " + label);
         }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        MessageDigest digest = sha256();
+        try (DigestInputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static MessageDigest sha256() {

@@ -336,11 +336,48 @@ class MainTest {
 
         // The model's width is fixed by its weights, so honouring --embed-dims is impossible; saying so
         // beats building an index whose vectors are not the size the user asked for.
-        String err = runForStderr(2, "index", docs.toString(), "-i", tmp.resolve("idx").toString(),
+        Path parent = tmp.resolve("new");
+        String err = runForStderr(2, "index", docs.toString(), "-i", parent.resolve("idx").toString(),
                 "--embedder", "onnx", "--embed-dims", "256");
 
         assertTrue(err.contains("--embed-dims has no effect with --embedder onnx"), err);
         assertTrue(err.contains("384"), "names the model's actual width: " + err);
+        assertTrue(!Files.exists(parent), "a rejected flag must not create directories");
+    }
+
+    @Test
+    void modelLoadErrorsAreOneLineInEveryCommand(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+        Path index = Files.createDirectories(tmp.resolve("idx"));
+        Path queries = tmp.resolve("q.jsonl");
+        Files.writeString(queries, "{\"id\": \"q1\", \"query\": \"anything\", \"relevant\": [\"a.md\"]}\n");
+        Path emptyModelDir = Files.createDirectories(tmp.resolve("model"));
+        String[] onnx = {"-i", index.toString(), "--embedder", "onnx", "--onnx-model-dir", emptyModelDir.toString()};
+
+        for (String[] command : List.of(
+                new String[] {"index", docs.toString()},
+                new String[] {"query", "anything"},
+                new String[] {"eval", queries.toString()})) {
+            String[] args = java.util.stream.Stream.concat(List.of(command).stream(), List.of(onnx).stream())
+                    .toArray(String[]::new);
+            String err = runForStderr(2, args);
+            assertTrue(err.contains("Model directory " + emptyModelDir), command[0] + ": " + err);
+        }
+    }
+
+    @Test
+    void aFileThatIsNotAnOnnxModelIsOneLine(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+        Path modelDir = Files.createDirectories(tmp.resolve("model"));
+        Files.writeString(modelDir.resolve("model.onnx"), "not a model");
+        Files.write(modelDir.resolve("vocab.txt"), List.of("[PAD]", "[UNK]", "[CLS]", "[SEP]", "anything"));
+
+        String err = runForStderr(2, "index", docs.toString(), "-i", tmp.resolve("idx").toString(),
+                "--embedder", "onnx", "--onnx-model-dir", modelDir.toString());
+
+        assertTrue(err.contains("Cannot load ONNX model"), err);
     }
 
     @Test
