@@ -88,7 +88,7 @@ public final class WordPieceTokenizer {
         if (maxTokens < 2) {
             throw new IllegalArgumentException("maxTokens must leave room for [CLS] and [SEP]: " + maxTokens);
         }
-        List<Integer> pieces = wordPiece(basicTokenize(text));
+        List<Integer> pieces = pieces(text);
         int body = Math.min(pieces.size(), maxTokens - 2);
         int[] ids = new int[body + 2];
         ids[0] = clsId;
@@ -109,21 +109,114 @@ public final class WordPieceTokenizer {
             throw new IllegalArgumentException("Cannot encode an empty batch");
         }
         int[][] rows = new int[texts.size()][];
-        int width = 0;
         for (int i = 0; i < texts.size(); i++) {
             rows[i] = encode(texts.get(i), maxTokens);
-            width = Math.max(width, rows[i].length);
+        }
+        long[][][] tensors = pad(rows, null);
+        return new Batch(tensors[0], tensors[1]);
+    }
+
+    /**
+     * Encodes {@code [CLS] first [SEP] second [SEP]}, the input a cross-encoder scores, truncated to
+     * {@code maxTokens} the way the reference's {@code longest_first} strategy does.
+     */
+    public Pair encodePair(String first, String second, int maxTokens) {
+        return pair(pieces(first), pieces(second), maxTokens);
+    }
+
+    /**
+     * Encodes one query against each of several passages, tokenizing the query only once, into padded
+     * tensors whose {@code tokenTypeIds} mark the passage segment with 1.
+     */
+    public PairBatch encodePairBatch(String first, List<String> seconds, int maxTokens) {
+        return encodePairBatch(tokenize(first), seconds, maxTokens);
+    }
+
+    /**
+     * As {@link #encodePairBatch(String, List, int)}, with the first text already {@link #tokenize tokenized},
+     * so a caller scoring one query in several batches tokenizes it once.
+     */
+    public PairBatch encodePairBatch(int[] first, List<String> seconds, int maxTokens) {
+        if (seconds.isEmpty()) {
+            throw new IllegalArgumentException("Cannot encode an empty batch");
+        }
+        List<Integer> query = new ArrayList<>(first.length);
+        for (int id : first) {
+            query.add(id);
+        }
+        int[][] rows = new int[seconds.size()][];
+        int[] firstSegment = new int[seconds.size()];
+        for (int i = 0; i < seconds.size(); i++) {
+            Pair pair = pair(query, pieces(seconds.get(i)), maxTokens);
+            rows[i] = pair.inputIds();
+            firstSegment[i] = pair.firstSegmentLength();
+        }
+        long[][][] tensors = pad(rows, firstSegment);
+        return new PairBatch(tensors[0], tensors[1], tensors[2]);
+    }
+
+    private Pair pair(List<Integer> a, List<Integer> b, int maxTokens) {
+        if (maxTokens < 3) {
+            throw new IllegalArgumentException("maxTokens must leave room for [CLS] and two [SEP]: " + maxTokens);
+        }
+        int budget = maxTokens - 3;
+        int na = a.size();
+        int nb = b.size();
+        if (na + nb > budget) {
+            // Hugging Face tokenizers' LongestFirst: keep the shorter side whole when the longer one can
+            // absorb the cut, otherwise split the budget evenly (the odd token going to the second text).
+            boolean swap = na > nb;
+            int shorter = swap ? nb : na;
+            int longer;
+            if (shorter > budget) {
+                longer = shorter;
+            } else {
+                longer = Math.max(shorter, budget - shorter);
+            }
+            if (shorter + longer > budget) {
+                shorter = budget / 2;
+                longer = shorter + budget % 2;
+            }
+            na = Math.min(na, swap ? longer : shorter);
+            nb = Math.min(nb, swap ? shorter : longer);
+        }
+        int[] ids = new int[na + nb + 3];
+        int i = 0;
+        ids[i++] = clsId;
+        for (int k = 0; k < na; k++) {
+            ids[i++] = a.get(k);
+        }
+        ids[i++] = sepId;
+        for (int k = 0; k < nb; k++) {
+            ids[i++] = b.get(k);
+        }
+        ids[i] = sepId;
+        return new Pair(ids, na + 2);
+    }
+
+    /**
+     * Pads rows to the widest one. Returns ids, mask and, when {@code firstSegment} is given, token types
+     * (0 for the first {@code firstSegment[r]} positions of row r, 1 for the rest of its real tokens).
+     */
+    private long[][][] pad(int[][] rows, int[] firstSegment) {
+        int width = 0;
+        for (int[] row : rows) {
+            width = Math.max(width, row.length);
         }
         long[][] ids = new long[rows.length][width];
         long[][] mask = new long[rows.length][width];
+        long[][] types = firstSegment == null ? null : new long[rows.length][width];
         for (int r = 0; r < rows.length; r++) {
             for (int c = 0; c < width; c++) {
                 boolean real = c < rows[r].length;
                 ids[r][c] = real ? rows[r][c] : padId;
                 mask[r][c] = real ? 1L : 0L;
+                if (types != null && real && c >= firstSegment[r]) {
+                    types[r][c] = 1L;
+                }
             }
         }
-        return new Batch(ids, mask);
+        return new long[][][] {ids, mask, types};
     }
 
     /** Token ids and the attention mask that goes with them. */
@@ -136,6 +229,41 @@ public final class WordPieceTokenizer {
         public int width() {
             return inputIds.length == 0 ? 0 : inputIds[0].length;
         }
+    }
+
+    /**
+     * One encoded text pair.
+     *
+     * @param firstSegmentLength {@code [CLS]}, the first text and its {@code [SEP]}: the positions whose
+     *                           token type is 0
+     */
+    public record Pair(int[] inputIds, int firstSegmentLength) {
+
+        public long[] tokenTypeIds() {
+            long[] types = new long[inputIds.length];
+            for (int i = firstSegmentLength; i < types.length; i++) {
+                types[i] = 1L;
+            }
+            return types;
+        }
+    }
+
+    /** Padded pair encodings: what a cross-encoder graph takes as input. */
+    public record PairBatch(long[][] inputIds, long[][] attentionMask, long[][] tokenTypeIds) {
+
+        public int size() {
+            return inputIds.length;
+        }
+    }
+
+    /** WordPiece ids of a text, without special tokens or truncation. */
+    private List<Integer> pieces(String text) {
+        return wordPiece(basicTokenize(text));
+    }
+
+    /** WordPiece ids of a text, without special tokens or truncation. */
+    public int[] tokenize(String text) {
+        return pieces(text).stream().mapToInt(Integer::intValue).toArray();
     }
 
     /**

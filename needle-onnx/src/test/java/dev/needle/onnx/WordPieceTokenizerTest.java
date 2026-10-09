@@ -133,6 +133,91 @@ class WordPieceTokenizerTest {
         assertThrows(IllegalArgumentException.class, () -> tokenizer.encodeBatch(List.of(), 512));
     }
 
+    // ---- sentence pairs ----
+
+    @Test
+    void encodesAPairWithTwoSeparatorsAndSegmentIds(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer.Pair pair = toy(dir).encodePair("the", "playing", 512);
+
+        assertArrayEquals(new int[] {2, 9, 3, 4, 5, 3}, pair.inputIds());
+        assertArrayEquals(new long[] {0, 0, 0, 1, 1, 1}, pair.tokenTypeIds());
+    }
+
+    @Test
+    void padsAPairBatchWithTypeZeroUnderThePadding(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer.PairBatch batch = toy(dir).encodePairBatch("the", List.of("play", "playing"), 512);
+
+        assertArrayEquals(new long[] {2, 9, 3, 4, 3, 0}, batch.inputIds()[0]);
+        assertArrayEquals(new long[] {1, 1, 1, 1, 1, 0}, batch.attentionMask()[0]);
+        assertArrayEquals(new long[] {0, 0, 0, 1, 1, 0}, batch.tokenTypeIds()[0]);
+        assertArrayEquals(new long[] {0, 0, 0, 1, 1, 1}, batch.tokenTypeIds()[1]);
+    }
+
+    @Test
+    void aPreTokenizedQueryEncodesLikeTheText(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer tokenizer = toy(dir);
+        WordPieceTokenizer.PairBatch fromText = tokenizer.encodePairBatch("the playing", List.of("play"), 512);
+        WordPieceTokenizer.PairBatch fromIds =
+                tokenizer.encodePairBatch(tokenizer.tokenize("the playing"), List.of("play"), 512);
+
+        assertArrayEquals(fromText.inputIds()[0], fromIds.inputIds()[0]);
+        assertArrayEquals(fromText.tokenTypeIds()[0], fromIds.tokenTypeIds()[0]);
+        assertArrayEquals(new int[] {9, 4, 5}, tokenizer.tokenize("the playing"));
+    }
+
+    @Test
+    void rejectsMaxTokensWithNoRoomForPairSpecialTokens(@TempDir Path dir) throws IOException {
+        WordPieceTokenizer tokenizer = toy(dir);
+        assertThrows(IllegalArgumentException.class, () -> tokenizer.encodePair("play", "play", 2));
+    }
+
+    /**
+     * Produced by Hugging Face {@code tokenizers} 0.22.2 from the {@code tokenizer.json} of
+     * cross-encoder/ms-marco-MiniLM-L6-v2 at the revision {@link OnnxRerankerModel#MS_MARCO_MINILM_L6_V2}
+     * pins (its vocabulary is identical to bge-small's), with {@code longest_first} truncation at the
+     * given length. Small lengths exercise every branch of that strategy.
+     */
+    static Stream<PairParity> pairParityCases() {
+        return Stream.of(
+            // Both long: the budget of 9 is split 4/5, so even the short query is cut.
+            new PairParity(12, "how do I rotate API keys",
+                    "Rotate keys every ninety days using the admin console and revoke old ones",
+                    new int[] {101, 2129, 2079, 1045, 24357, 102, 24357, 6309, 2296, 13568, 2420, 102}, 6),
+            // Second text short: kept whole, the first absorbs the cut.
+            new PairParity(12, "a b c d e f g h i j", "x y",
+                    new int[] {101, 1037, 1038, 1039, 1040, 1041, 1042, 1043, 102, 1060, 1061, 102}, 9),
+            // Both over the budget, equal length: even split.
+            new PairParity(11, "a b c d e f g h i j", "q r s t u v w x y z",
+                    new int[] {101, 1037, 1038, 1039, 1040, 102, 1053, 1054, 1055, 1056, 102}, 6),
+            // Odd budget: the extra token goes to the second text.
+            new PairParity(10, "one two three four five six seven eight nine",
+                    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda",
+                    new int[] {101, 2028, 2048, 2093, 102, 6541, 8247, 13091, 7160, 102}, 5),
+            // No truncation needed.
+            new PairParity(512, "how do I rotate API keys",
+                    "To rotate an API key, create a new key in the admin console, deploy it, then revoke the old key.",
+                    new int[] {101, 2129, 2079, 1045, 24357, 17928, 6309, 102, 2000, 24357, 2019, 17928, 3145, 1010,
+                            3443, 1037, 2047, 3145, 1999, 1996, 4748, 10020, 10122, 1010, 21296, 2009, 1010, 2059,
+                            7065, 11045, 1996, 2214, 3145, 1012, 102}, 8));
+    }
+
+    record PairParity(int maxTokens, String first, String second, int[] expectedIds, int firstSegmentLength) {
+        @Override
+        public String toString() {
+            return maxTokens + ": " + first;
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("pairParityCases")
+    void encodesPairsLikeTheReferenceTokenizer(PairParity testCase) {
+        WordPieceTokenizer.Pair pair =
+                realTokenizer().encodePair(testCase.first(), testCase.second(), testCase.maxTokens());
+
+        assertArrayEquals(testCase.expectedIds(), pair.inputIds());
+        assertEquals(testCase.firstSegmentLength(), pair.firstSegmentLength());
+    }
+
     // ---- vocabulary loading ----
 
     @Test

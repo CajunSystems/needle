@@ -26,7 +26,7 @@ import java.util.Objects;
  *
  * <p>Models are too large to ship inside a jar (the default is ~127 MB), so the alternative to a cache
  * is making every user fetch weights out of band before search works at all. Downloads are verified
- * against the digests pinned in {@link OnnxModel}, written through a temporary file so an interrupted
+ * against the digests pinned in the {@link HubModel}, written through a temporary file so an interrupted
  * download never leaves a half-written model that looks valid, and never repeated once cached - so only
  * the first run touches the network, and indexing or querying offline afterwards works.
  *
@@ -88,7 +88,7 @@ public final class ModelCache {
      * them. Safe to call repeatedly; once verified, a file that has not changed costs a stat and a read of
      * its marker. A cached file whose digest no longer matches is downloaded again, or refused offline.
      */
-    public Path ensure(OnnxModel model) {
+    public Path ensure(HubModel model) {
         Objects.requireNonNull(model, "model");
         Path dir = directoryFor(model);
         List<String> missing = new ArrayList<>();
@@ -118,12 +118,12 @@ public final class ModelCache {
     }
 
     /** {@code <root>/<repo with '/' replaced>/<revision>}, so revisions and repos never collide. */
-    public Path directoryFor(OnnxModel model) {
+    public Path directoryFor(HubModel model) {
         return root.resolve(model.repo().replace('/', '_')).resolve(model.revision());
     }
 
     /** The local path of one repo-relative file, flattened so {@code onnx/model.onnx} needs no subdirectory. */
-    public Path resolve(OnnxModel model, String repoPath) {
+    public Path resolve(HubModel model, String repoPath) {
         return directoryFor(model).resolve(fileName(repoPath));
     }
 
@@ -143,7 +143,7 @@ public final class ModelCache {
      * True if the file is present and matches its pinned digest. A file with no pinned digest cannot be
      * checked and is trusted as it is. A file that fails is deleted, so it is fetched again.
      */
-    private boolean isCachedAndValid(OnnxModel model, String repoPath) {
+    private boolean isCachedAndValid(HubModel model, String repoPath) {
         Path target = resolve(model, repoPath);
         if (!Files.isRegularFile(target)) {
             return false;
@@ -179,7 +179,7 @@ public final class ModelCache {
                 + Files.getLastModifiedTime(file).toMillis();
     }
 
-    private void download(HttpClient http, OnnxModel model, Path dir, String repoPath) {
+    private void download(HttpClient http, HubModel model, Path dir, String repoPath) {
         Path target = resolve(model, repoPath);
         URI uri = URI.create(endpoint + "/" + model.repo() + "/resolve/" + model.revision() + "/" + repoPath);
         String expected = model.sha256().get(repoPath);

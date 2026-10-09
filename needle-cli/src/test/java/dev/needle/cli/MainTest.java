@@ -3,6 +3,7 @@ package dev.needle.cli;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.needle.onnx.OnnxRerankerModel;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -201,14 +202,14 @@ class MainTest {
         String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "http");
         assertTrue(err.contains("--rerank-url"), err);
 
-        // Reranker settings without --reranker http must not be silently ignored (default depth included).
+        // Reranker settings without a reranker must not be silently ignored (default depth included).
         for (String[] stray : new String[][] {
                 {"--rerank-url", "http://localhost:1/rerank"}, {"--rerank-model", "m"}, {"--rerank-depth", "0"},
                 {"--rerank-key-env", "X"}}) {
             for (String cmd : new String[] {"query", "eval"}) {
                 String target = cmd.equals("query") ? "x" : q.toString();
                 String[] args = concat(new String[] {cmd, target, "-i", idx, "--embedder", "none"}, stray);
-                assertTrue(runForStderr(2, args).contains("no effect without --reranker http"), cmd + " " + stray[0]);
+                assertTrue(runForStderr(2, args).contains("no effect without --reranker onnx|http"), cmd + " " + stray[0]);
             }
         }
     }
@@ -390,6 +391,38 @@ class MainTest {
 
         assertTrue(err.contains("not-a-model"), err);
         assertTrue(err.contains("bge-small-en-v1.5"), "lists the known models: " + err);
+    }
+
+    @Test
+    void onnxRerankerFlagsAreCheckedAgainstTheChosenReranker(@TempDir Path tmp) throws Exception {
+        String idx = Files.createDirectories(tmp.resolve("idx")).toString();
+
+        String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "http",
+                "--rerank-url", "http://localhost:1/rerank", "--rerank-model", "m",
+                "--rerank-onnx-model", OnnxRerankerModel.DEFAULT_ID);
+        assertTrue(err.contains("only apply to --reranker onnx"), err);
+
+        err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "onnx",
+                "--rerank-url", "http://localhost:1/rerank");
+        assertTrue(err.contains("only apply to --reranker http"), err);
+
+        err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "onnx",
+                "--rerank-onnx-model", "not-a-reranker");
+        assertTrue(err.contains("not-a-reranker") && err.contains(OnnxRerankerModel.DEFAULT_ID), err);
+    }
+
+    @Test
+    void anOnnxRerankerModelDirWithoutTheModelIsOneLine(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "anything");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        Path emptyModelDir = Files.createDirectories(tmp.resolve("model"));
+
+        String err = runForStderr(2, "query", "anything", "-i", idx, "--embedder", "none",
+                "--reranker", "onnx", "--rerank-onnx-model-dir", emptyModelDir.toString());
+
+        assertTrue(err.contains("Model directory " + emptyModelDir), err);
     }
 
     @Test

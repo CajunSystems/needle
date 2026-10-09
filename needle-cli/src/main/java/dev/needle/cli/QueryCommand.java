@@ -58,6 +58,7 @@ final class QueryCommand implements Callable<Integer> {
             System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
             return 2;
         }
+        rerank.validate(); // before loading the embedder, which may mean a download
         Embedder embedder = options.build();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
                 .readOnly(true).build()) {
@@ -79,6 +80,7 @@ final class QueryCommand implements Callable<Integer> {
             }
         } finally {
             EmbedderOptions.release(embedder);
+            rerank.release();
         }
         return 0;
     }

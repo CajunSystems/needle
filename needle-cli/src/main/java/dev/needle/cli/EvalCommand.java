@@ -78,11 +78,13 @@ final class EvalCommand implements Callable<Integer> {
         List<EvalQuery> queries = EvalQuery.loadJsonl(queriesFile);
         Evaluator evaluator = new Evaluator(ks, warmup); // validates ks and warmup before any work
 
+        rerank.validate(); // before loading the embedder, which may mean a download
         Embedder embedder = options.build();
         try {
             return evaluate(queries, evaluator, embedder);
         } finally {
             EmbedderOptions.release(embedder);
+            rerank.release();
         }
     }
 
