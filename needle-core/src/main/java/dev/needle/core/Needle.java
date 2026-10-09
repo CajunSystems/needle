@@ -163,6 +163,7 @@ public final class Needle implements Closeable {
 
         List<Trace.Stage> stages;
         List<Hit> candidates;
+        int previousCandidates = -1;
         while (true) {
             stages = new ArrayList<>();
             Map<String, List<Hit>> lists = new LinkedHashMap<>();
@@ -192,7 +193,11 @@ public final class Needle implements Closeable {
             // still had more to give, fetch deeper (once, before the reranker runs).
             int fetched = pool;
             boolean moreAvailable = lists.values().stream().anyMatch(l -> l.size() >= fetched);
-            if (!request.groupByDocument() || candidates.size() >= needed || !moreAvailable || pool >= MAX_POOL) {
+            // Also stop when the deeper fetch brought no new documents: going deeper again won't either.
+            boolean grew = candidates.size() > previousCandidates;
+            previousCandidates = candidates.size();
+            if (!request.groupByDocument() || candidates.size() >= needed || !moreAvailable || pool >= MAX_POOL
+                    || !grew) {
                 break;
             }
             pool = Math.min(MAX_POOL, pool * DEEPEN_FACTOR);

@@ -336,6 +336,34 @@ class NeedleTest {
     }
 
     @Test
+    void groupedSearchStopsDeepeningWhenDeeperFetchesAddNoNewDocuments() {
+        int[] retrievalRounds = {0};
+        dev.needle.core.fusion.ReciprocalRankFusion rrf = new dev.needle.core.fusion.ReciprocalRankFusion();
+        dev.needle.api.spi.Fuser counting = (lists, limit) -> {
+            retrievalRounds[0]++;
+            return rrf.fuse(lists, limit);
+        };
+        // 20 documents, each with one strong chunk ("alpha omega") and 59 weaker ones ("alpha beta"): the first
+        // fetch already contains every document, yet retrievers stay "full" and the reranker wants 50 documents.
+        List<Document> docs = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            docs.add(new Document("d" + i, "alpha omega\n\n" + "alpha beta\n\n".repeat(59)));
+        }
+        try (Needle n = Needle.builder().chunker(new dev.needle.core.chunk.RecursiveChunker(15, 0))
+                .fuser(counting).build()) {
+            n.indexAll(docs);
+            retrievalRounds[0] = 0;
+
+            SearchResult r = n.search(SearchRequest.of("alpha omega").withTopK(10).withGroupByDocument(true));
+
+            assertEquals(10, r.hits().size());
+            assertTrue(r.hits().stream().allMatch(h -> h.chunk().text().equals("alpha omega")), "strongest chunks");
+            // Without the stop, pools would go 50 -> 200 -> 800 -> 1000 (4 rounds) adding nothing.
+            assertEquals(2, retrievalRounds[0], "one fetch, plus one deeper fetch that found nothing new");
+        }
+    }
+
+    @Test
     void rerankDepthMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> Needle.builder().rerankDepth(0));
     }
