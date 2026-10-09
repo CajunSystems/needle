@@ -272,6 +272,70 @@ class NeedleTest {
     }
 
     @Test
+    void aLargeRerankDepthEnlargesTheCandidatePool() {
+        List<Integer> seen = new java.util.ArrayList<>();
+        dev.needle.api.spi.Reranker spy = (query, candidates, limit) -> {
+            seen.add(candidates.size());
+            return candidates.subList(0, Math.min(limit, candidates.size()));
+        };
+        List<Document> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            many.add(new Document("d" + i, "shared term number " + i));
+        }
+        try (Needle n = Needle.builder().reranker(spy).rerankDepth(200).build()) {
+            n.indexAll(many);
+            assertEquals(10, n.search(SearchRequest.of("shared term").withTopK(10)).hits().size());
+            assertEquals(200, seen.get(0), "depth 200 must not be capped by the default pool of 50");
+
+            // Opting out per request skips the reranker entirely (and its larger pool).
+            n.search(SearchRequest.of("shared term").withTopK(10).withRerank(false));
+            assertEquals(1, seen.size());
+        }
+    }
+
+    @Test
+    void groupByDocumentReturnsDistinctDocumentsEvenWhenOneDocumentFloodsTheChunks() {
+        String flood = "alpha alpha alpha alpha\n\n".repeat(150);
+        try (Needle n = Needle.builder().chunker(new dev.needle.core.chunk.RecursiveChunker(30, 0)).build()) {
+            n.indexAll(List.of(
+                    new Document("big", flood),
+                    new Document("one", "alpha beta gamma"),
+                    new Document("two", "alpha delta epsilon"),
+                    new Document("three", "alpha zeta eta")));
+
+            List<String> chunkLevel = docIds(n.search(SearchRequest.of("alpha").withTopK(3)));
+            assertEquals(java.util.Set.of("big"), new java.util.HashSet<>(chunkLevel),
+                    "without grouping the flooding document fills every slot");
+
+            List<String> grouped = docIds(n.search(SearchRequest.of("alpha").withTopK(3).withGroupByDocument(true)));
+            assertEquals(3, grouped.size());
+            assertEquals(3, new java.util.HashSet<>(grouped).size(), "one hit per document: " + grouped);
+            assertEquals("big", grouped.get(0));
+
+            // Asking for more documents than exist returns them all, once, without looping forever.
+            assertEquals(4, n.search(SearchRequest.of("alpha").withTopK(10).withGroupByDocument(true)).hits().size());
+        }
+    }
+
+    @Test
+    void groupedSearchRunsTheRerankerOnceOnDistinctDocuments() {
+        List<Integer> calls = new java.util.ArrayList<>();
+        dev.needle.api.spi.Reranker spy = (query, candidates, limit) -> {
+            calls.add(candidates.size());
+            assertEquals(candidates.size(), candidates.stream().map(h -> h.chunk().docId()).distinct().count());
+            return candidates.subList(0, Math.min(limit, candidates.size()));
+        };
+        String flood = "alpha alpha alpha alpha\n\n".repeat(150);
+        try (Needle n = Needle.builder().chunker(new dev.needle.core.chunk.RecursiveChunker(30, 0))
+                .reranker(spy).rerankDepth(3).build()) {
+            n.indexAll(List.of(new Document("big", flood), new Document("one", "alpha beta"),
+                    new Document("two", "alpha gamma"), new Document("three", "alpha delta")));
+            n.search(SearchRequest.of("alpha").withTopK(3).withGroupByDocument(true));
+            assertEquals(List.of(3), calls, "single rerank call, after deepening, on distinct documents");
+        }
+    }
+
+    @Test
     void rerankDepthMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> Needle.builder().rerankDepth(0));
     }

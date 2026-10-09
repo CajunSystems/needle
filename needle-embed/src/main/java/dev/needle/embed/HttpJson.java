@@ -41,11 +41,11 @@ final class HttpJson {
                 HttpResponse<String> res = http.send(request, HttpResponse.BodyHandlers.ofString());
                 int status = res.statusCode();
                 if ((status == 429 || status >= 500) && attempt < MAX_ATTEMPTS) {
-                    Thread.sleep(250L << attempt);
+                    sleep(250L << attempt, what, error);
                     continue;
                 }
                 if (status / 100 != 2) {
-                    throw error.apply(what + " failed: HTTP " + status + " " + res.body(), null);
+                    throw error.apply(what + " failed: HTTP " + status + " " + abbreviate(res.body()), null);
                 }
                 return res.body();
             } catch (IOException e) {
@@ -58,6 +58,12 @@ final class HttpJson {
                 throw error.apply("Interrupted during " + what.toLowerCase(), e);
             }
         }
+    }
+
+    /** Trims a response body for use in an error message (proxies can return whole HTML pages). */
+    static String abbreviate(String body) {
+        String flat = body.strip().replaceAll("\\s+", " ");
+        return flat.length() <= 300 ? flat : flat.substring(0, 300) + "... [" + (flat.length() - 300) + " more chars]";
     }
 
     private static void sleep(long millis, String what, BiFunction<String, Throwable, RuntimeException> error) {

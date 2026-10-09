@@ -28,6 +28,7 @@ class HttpRerankerTest {
     private final List<String> auth = new CopyOnWriteArrayList<>();
     private final AtomicInteger transientFailures = new AtomicInteger();
     private volatile String response;
+    private volatile int errorStatus;
 
     @BeforeEach
     void start() throws Exception {
@@ -41,7 +42,7 @@ class HttpRerankerTest {
                 return;
             }
             byte[] out = response.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, out.length);
+            exchange.sendResponseHeaders(errorStatus == 0 ? 200 : errorStatus, out.length);
             exchange.getResponseBody().write(out);
             exchange.close();
         });
@@ -123,5 +124,19 @@ class HttpRerankerTest {
         response = "{\"results\":[{\"index\":0,\"relevance_score\":1}]}";
         assertEquals(1, reranker().rerank("q", candidates(), 1).size());
         assertEquals(3, requests.size());
+    }
+
+    @Test
+    void errorMessagesCarryOnlyAShortExcerptOfTheBody() {
+        errorStatus = 400;
+        response = "<html>" + "gateway error ".repeat(1000) + "</html>";
+        RerankException e = assertThrows(RerankException.class, () -> reranker().rerank("q", candidates(), 3));
+        assertTrue(e.getMessage().contains("HTTP 400") && e.getMessage().contains("more chars"), e.getMessage());
+        assertTrue(e.getMessage().length() < 450, "length " + e.getMessage().length());
+
+        errorStatus = 0;
+        response = "{\"unexpected\": \"" + "x".repeat(5000) + "\"}";
+        e = assertThrows(RerankException.class, () -> reranker().rerank("q", candidates(), 3));
+        assertTrue(e.getMessage().length() < 450, "length " + e.getMessage().length());
     }
 }

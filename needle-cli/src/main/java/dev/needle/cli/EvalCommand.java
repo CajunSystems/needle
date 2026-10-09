@@ -80,11 +80,8 @@ final class EvalCommand implements Callable<Integer> {
         Embedder embedder = options.build();
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         List<EvalReport> reports = new ArrayList<>();
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(cached).readOnly(true).build();
-                Needle reranked = rerank.enabled()
-                        ? Needle.builder().indexDir(options.indexDir).embedder(cached).reranker(rerank.build())
-                                .rerankDepth(rerank.depth).readOnly(true).build()
-                        : null) {
+        try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)
+                .readOnly(true).build()) {
             checkJudgments(queries, needle.documentIds());
 
             boolean semantic = needle.semanticSearchAvailable();
@@ -108,10 +105,10 @@ final class EvalCommand implements Callable<Integer> {
                         (System.nanoTime() - start) / 1e6 / queries.size());
             }
             for (SearchMode mode : toRun) {
-                reports.add(evaluator.run(mode.name(), needle::search, queries, mode));
-                if (reranked != null) {
-                    // Same index, queries and cached query vectors; only the rerank stage differs.
-                    reports.add(evaluator.run(mode.name() + "+rerank", reranked::search, queries, mode));
+                // One Needle (one index snapshot, same cached query vectors); only the rerank stage differs.
+                reports.add(evaluator.run(mode.name(), needle::search, queries, mode, false));
+                if (rerank.enabled()) {
+                    reports.add(evaluator.run(mode.name() + "+rerank", needle::search, queries, mode, true));
                 }
             }
             print(reports, embeddingNote, rerank.enabled());
@@ -163,8 +160,8 @@ final class EvalCommand implements Callable<Integer> {
             System.out.println("\n" + embeddingNote);
         }
         if (reranked) {
-            System.out.println("note: +rerank latency includes reranker calls (network round trips for a remote reranker); "
-                    + "each query is reranked once per warm-up pass and once when measured.");
+            System.out.println("note: +rerank latency includes reranker calls (network round trips for a remote reranker). "
+                    + "Each query is reranked once per warm-up pass and once when measured, per mode.");
         }
         if (reports.get(0).queryCount() < 20) {
             System.out.println("note: fewer than 20 queries, so p95 is essentially the slowest query.");

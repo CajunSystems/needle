@@ -84,17 +84,17 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
     private static List<float[]> parse(String body, int expected, int expectedDims) throws IOException {
         JsonNode data = JSON.readTree(body).path("data");
         if (!data.isArray() || data.size() != expected) {
-            throw new EmbeddingException("Expected " + expected + " embeddings in response, got: " + body);
+            throw new EmbeddingException("Expected " + expected + " embeddings in response, got: " + HttpJson.abbreviate(body));
         }
         float[][] out = new float[expected][];
         for (JsonNode item : data) {
             int idx = item.path("index").asInt(-1);
             JsonNode emb = item.path("embedding");
             if (idx < 0 || idx >= expected || !emb.isArray()) {
-                throw new EmbeddingException("Malformed embedding response: " + body);
+                throw new EmbeddingException("Malformed embedding response: " + HttpJson.abbreviate(body));
             }
             if (out[idx] != null) {
-                throw new EmbeddingException("Duplicate embedding index " + idx + " in response: " + body);
+                throw new EmbeddingException("Duplicate embedding index " + idx + " in response: " + HttpJson.abbreviate(body));
             }
             if (expectedDims != 0 && emb.size() != expectedDims) {
                 throw new EmbeddingException("Server returned " + emb.size() + "-dimensional vectors but "

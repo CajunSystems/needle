@@ -200,6 +200,41 @@ class MainTest {
         // Misconfiguration is a one-line error.
         String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--reranker", "http");
         assertTrue(err.contains("--rerank-url"), err);
+
+        // Reranker settings without --reranker http must not be silently ignored (default depth included).
+        for (String[] stray : new String[][] {
+                {"--rerank-url", "http://localhost:1/rerank"}, {"--rerank-model", "m"}, {"--rerank-depth", "0"},
+                {"--rerank-key-env", "X"}}) {
+            for (String cmd : new String[] {"query", "eval"}) {
+                String target = cmd.equals("query") ? "x" : q.toString();
+                String[] args = concat(new String[] {cmd, target, "-i", idx, "--embedder", "none"}, stray);
+                assertTrue(runForStderr(2, args).contains("no effect without --reranker http"), cmd + " " + stray[0]);
+            }
+        }
+    }
+
+    @Test
+    void aMissingRerankApiKeyProducesAHintNotJustA401(@TempDir Path tmp) throws Exception {
+        Path idx = smallIndex(tmp, "--embedder", "none");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = rerankServer(calls);
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/rerank";
+            // run() asserts exit 0: the request still goes out without a key (local servers need none).
+            PrintStream originalErr = System.err;
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            System.setErr(new PrintStream(err, true));
+            try {
+                run(0, "query", "BM25", "-i", idx.toString(), "--embedder", "none", "--reranker", "http",
+                        "--rerank-url", url, "--rerank-model", "m", "--rerank-key-env", "NEEDLE_TEST_SURELY_UNSET");
+            } finally {
+                System.setErr(originalErr);
+            }
+            assertTrue(err.toString().contains("$NEEDLE_TEST_SURELY_UNSET is not set"), err.toString());
+            assertEquals(1, calls.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     private static String[] concat(String[] a, String[] b) {

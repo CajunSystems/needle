@@ -57,41 +57,28 @@ class EvaluatorTest {
             seen.add(req);
             return result("a", "b", "c");
         }, List.of(new EvalQuery("q", "x", Map.of("a", 1))), SearchMode.LEXICAL);
-        assertEquals(1, seen.size(), "enough distinct documents: no deeper (untimed) retrieval needed");
+        assertEquals(1, seen.size());
         assertEquals(SearchMode.LEXICAL, seen.get(0).mode());
         assertEquals(3, seen.get(0).topK(), "latency must be measured on top-k = max k, not an inflated pool");
     }
 
     @Test
-    void looksDeeperWhenFewDocumentsFillThePage() {
-        // Document "a" owns the first 30 chunks; b, c, d follow. A fixed small page would see only "a".
-        List<String> chunkDocs = new ArrayList<>();
-        for (int i = 0; i < 30; i++) {
-            chunkDocs.add("a");
-        }
-        chunkDocs.addAll(List.of("b", "c", "d"));
-        List<Integer> requestedSizes = new ArrayList<>();
+    void asksForOneDocumentLevelSearchPerQueryWithTheRerankFlag() {
+        List<SearchRequest> seen = new ArrayList<>();
+        Evaluator.Searcher searcher = req -> {
+            seen.add(req);
+            return result("a", "b");
+        };
+        List<EvalQuery> qs = List.of(new EvalQuery("q", "x", Map.of("a", 1)));
+        Evaluator evaluator = new Evaluator(List.of(2));
 
-        EvalReport report = new Evaluator(List.of(3)).run("t", req -> {
-            requestedSizes.add(req.topK());
-            return result(chunkDocs.subList(0, Math.min(req.topK(), chunkDocs.size())).toArray(new String[0]));
-        }, List.of(new EvalQuery("q", "x", Map.of("d", 1))), SearchMode.HYBRID);
+        evaluator.run("plain", searcher, qs, SearchMode.HYBRID, false);
+        evaluator.run("reranked", searcher, qs, SearchMode.HYBRID, true);
+        evaluator.run("default", searcher, qs, SearchMode.HYBRID);
 
-        assertEquals(List.of("a", "b", "c"), report.queries().get(0).ranked());
-        assertEquals(3, requestedSizes.get(0));
-        assertTrue(requestedSizes.size() > 1 && requestedSizes.get(1) > 3, requestedSizes.toString());
-        assertEquals(0.0, report.metrics().get("recall@3"), 1e-12); // d is rank 4 of 4 distinct docs
-    }
-
-    @Test
-    void stopsDeepeningWhenTheIndexIsExhausted() {
-        int[] calls = {0};
-        EvalReport report = new Evaluator(List.of(5)).run("t", req -> {
-            calls[0]++;
-            return result("a", "a", "b"); // only two distinct documents exist
-        }, List.of(new EvalQuery("q", "x", Map.of("a", 1))), SearchMode.HYBRID);
-        assertEquals(List.of("a", "b"), report.queries().get(0).ranked());
-        assertEquals(1, calls[0], "fewer hits than requested means nothing more to fetch");
+        assertEquals(3, seen.size(), "exactly one search per query per run: no extra (untimed) deepening calls");
+        assertTrue(seen.stream().allMatch(SearchRequest::groupByDocument));
+        assertEquals(List.of(false, true, true), seen.stream().map(SearchRequest::rerank).toList());
     }
 
     @Test

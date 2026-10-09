@@ -53,8 +53,8 @@ final class QueryCommand implements Callable<Integer> {
             System.err.println("No index at " + options.indexDir + " - run `needle index <path>` first.");
             return 2;
         }
-        try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(options.build())
-                .reranker(rerank.build()).rerankDepth(rerank.depth).readOnly(true).build()) {
+        try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(options.build())
+                .readOnly(true).build()) {
             SearchResult result =
                     needle.search(new SearchRequest(query, topK, mode, filters));
             int i = 1;

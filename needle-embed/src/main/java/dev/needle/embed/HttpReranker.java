@@ -17,7 +17,9 @@ import java.util.Objects;
 
 /**
  * Cross-encoder reranking through a remote {@code /rerank} endpoint with the request/response shape
- * shared by Cohere v2, Jina, and vLLM/TEI-style servers:
+ * shared by Cohere v2, Jina and vLLM (its Cohere/Jina-compatible endpoints). Note that Hugging Face
+ * text-embeddings-inference (TEI) uses a different shape ({@code texts} in, a top-level array out) and is
+ * not supported:
  * <pre>
  * POST {"model": "...", "query": "...", "documents": ["...", ...], "top_n": N}
  * -> {"results": [{"index": 0, "relevance_score": 0.93}, ...]}
@@ -65,13 +67,13 @@ public final class HttpReranker implements Reranker {
     private static List<Hit> parse(String response, List<Hit> candidates, int limit) throws IOException {
         JsonNode results = JSON.readTree(response).path("results");
         if (!results.isArray()) {
-            throw new RerankException("Rerank response has no \"results\" array: " + response, null);
+            throw new RerankException("Rerank response has no \"results\" array: " + HttpJson.abbreviate(response), null);
         }
         Map<Integer, Double> scores = new LinkedHashMap<>();
         for (JsonNode r : results) {
             int idx = r.path("index").asInt(-1);
             if (idx < 0 || idx >= candidates.size() || !r.path("relevance_score").isNumber()) {
-                throw new RerankException("Malformed rerank result: " + r, null);
+                throw new RerankException("Malformed rerank result: " + HttpJson.abbreviate(r.toString()), null);
             }
             if (scores.put(idx, r.get("relevance_score").asDouble()) != null) {
                 throw new RerankException("Duplicate rerank index " + idx + " in response", null);

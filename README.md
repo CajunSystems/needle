@@ -75,8 +75,12 @@ Needle.builder().indexDir(dir).embedder(embedder)
 ```
 
 `needle eval ... --reranker http ...` reports every mode with and without the reranker (`HYBRID`,
-`HYBRID+rerank`), so you can see whether reranking earns its latency and cost on your data.
-Any `Reranker` implementation can be plugged in the same way.
+`HYBRID+rerank`) from one index snapshot, so you can see whether reranking earns its latency and cost on
+your data. Any `Reranker` implementation can be plugged in the same way. Hugging Face TEI's `/rerank` uses
+a different request shape and is not supported (Cohere, Jina and vLLM are).
+
+Per request, `SearchRequest.withRerank(false)` skips the reranker, and `withGroupByDocument(true)` returns
+one hit (the best chunk) per document, retrieving deeper when long documents would otherwise fill the page.
 
 ## Measuring quality
 
