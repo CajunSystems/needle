@@ -442,6 +442,26 @@ class MainTest {
     }
 
     @Test
+    void readsOfficeDocumentsUnlessTextOnly(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        try (var doc = new org.apache.poi.xwpf.usermodel.XWPFDocument();
+                var out = Files.newOutputStream(docs.resolve("handbook.docx"))) {
+            doc.createParagraph().createRun().setText("Rotate API keys every ninety days.");
+            doc.write(out);
+        }
+        Files.writeString(docs.resolve("broken.pdf"), "%PDF-1.7\ngarbage");
+
+        String err = runForStderr(0, "index", docs.toString(), "-i", tmp.resolve("idx").toString());
+        assertTrue(err.contains("skipped (unreadable") && err.contains("broken.pdf"), err);
+        assertTrue(!err.contains("SLF4J") && !err.contains("Log4j"), "no logging noise: " + err);
+        String out = run(0, "query", "ninety days", "-i", tmp.resolve("idx").toString(), "-k", "1");
+        assertTrue(out.startsWith("1. handbook.docx"), out);
+
+        String textOnly = run(0, "index", docs.toString(), "-i", tmp.resolve("idx2").toString(), "--text-only");
+        assertTrue(textOnly.contains("Indexed 0 documents"), textOnly);
+    }
+
+    @Test
     void helpListsTheOnnxEmbedder() {
         String out = run(0, "index", "--help");
 

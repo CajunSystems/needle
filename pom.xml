@@ -17,6 +17,7 @@
     <module>needle-ingest</module>
     <module>needle-embed</module>
     <module>needle-onnx</module>
+    <module>needle-tika</module>
     <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
@@ -25,9 +26,13 @@
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <lucene.version>10.3.2</lucene.version>
-    <jackson.version>2.19.2</jackson.version>
+    <jackson.version>2.22.1</jackson.version>
     <picocli.version>4.7.7</picocli.version>
     <jsoup.version>1.23.2</jsoup.version>
+    <tika.version>3.3.2</tika.version>
+    <!-- Match what Tika and POI resolve to; the CLI binds both logging APIs to a no-op logger. -->
+    <slf4j.version>2.0.18</slf4j.version>
+    <log4j.version>2.24.3</log4j.version>
     <!--
       Pinned deliberately: ONNX Runtime stopped publishing osx-x64 (Intel Mac) native libraries after
       1.23.0, so later versions cannot load there at all. 1.23.0 is the newest release that still covers
@@ -80,15 +85,48 @@
         <artifactId>lucene-core</artifactId>
         <version>${lucene.version}</version>
       </dependency>
+      <!-- A BOM, not one artifact: Tika brings jackson-core too, and mixed Jackson versions fail at runtime. -->
       <dependency>
-        <groupId>com.fasterxml.jackson.core</groupId>
-        <artifactId>jackson-databind</artifactId>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
         <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>info.picocli</groupId>
         <artifactId>picocli</artifactId>
         <version>${picocli.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.needle</groupId>
+        <artifactId>needle-tika</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.slf4j</groupId>
+        <artifactId>slf4j-nop</artifactId>
+        <version>${slf4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.logging.log4j</groupId>
+        <artifactId>log4j-api</artifactId>
+        <version>${log4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.logging.log4j</groupId>
+        <artifactId>log4j-to-slf4j</artifactId>
+        <version>${log4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.tika</groupId>
+        <artifactId>tika-core</artifactId>
+        <version>${tika.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.tika</groupId>
+        <artifactId>tika-parsers-standard-package</artifactId>
+        <version>${tika.version}</version>
       </dependency>
       <dependency>
         <groupId>org.jsoup</groupId>

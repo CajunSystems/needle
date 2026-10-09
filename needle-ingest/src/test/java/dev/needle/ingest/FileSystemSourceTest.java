@@ -83,4 +83,37 @@ class FileSystemSourceTest {
             assertEquals(null, txt.metadata().get(FileSystemSource.FORMAT));
         }
     }
+
+    @Test
+    void routesParserExtensionsToTheirParserAndReportsWhatItCannotRead(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("good.fake"), "ignored");
+        Files.writeString(root.resolve("bad.fake"), "ignored");
+        Files.writeString(root.resolve("note.txt"), "text");
+        FileParser fake = new FileParser() {
+            @Override
+            public Set<String> extensions() {
+                return Set.of("fake");
+            }
+
+            @Override
+            public Parsed parse(Path file) {
+                if (file.getFileName().toString().startsWith("bad")) {
+                    throw new UnreadableFileException("encrypted", null);
+                }
+                return new Parsed("# Parsed", java.util.Map.of("format", "markdown", "path", "spoofed"));
+            }
+        };
+        List<String> skipped = new ArrayList<>();
+
+        try (Stream<Document> docs = new FileSystemSource(root, FileSystemSource.DEFAULT_EXTENSIONS, List.of(fake),
+                (file, reason) -> skipped.add(file.getFileName() + ": " + reason)).documents()) {
+            List<Document> list = docs.toList();
+            assertEquals(Set.of("good.fake", "note.txt"), list.stream().map(Document::id).collect(Collectors.toSet()));
+            Document good = list.stream().filter(d -> d.id().equals("good.fake")).findFirst().orElseThrow();
+            assertEquals("# Parsed", good.text());
+            assertEquals("markdown", good.metadata().get(FileSystemSource.FORMAT));
+            assertEquals("good.fake", good.metadata().get("path"), "a parser cannot override the path");
+        }
+        assertEquals(List.of("bad.fake: encrypted"), skipped);
+    }
 }
