@@ -90,10 +90,12 @@ benchmark), ONNX embedder, `recursive` -> `auto`:
 | recall@5 | 0.790 -> 0.843 | 0.833 -> 0.900 | 0.814 -> 0.929 |
 | nDCG@10 | 0.729 -> 0.770 | 0.818 -> 0.820 | 0.805 -> 0.828 |
 
-The recall@5 gains for LEXICAL and HYBRID hold up under a paired bootstrap (95% intervals above zero; no
-query got worse); the nDCG@10 gains are within noise, and SEMANTIC is unchanged. The index had 45% more
-chunks (821 vs 566), since sections are often shorter than the size limit, so embedding takes
-proportionally longer.
+The direction is consistent for recall@5 in LEXICAL and HYBRID: no query got worse, and each 95% paired
+bootstrap interval lies above zero. Corrected for the six comparisons in this table (Bonferroni), those
+intervals reach down to zero, so on 35 queries this is suggestive rather than established. The nDCG@10
+gains are within noise and SEMANTIC is unchanged. The index had 45% more chunks (821 vs 566), since
+sections are often shorter than the size limit, so embedding takes proportionally longer. The queries
+and judgments are in [`docs/eval/`](docs/eval/README.md), with the steps to reproduce.
 
 `--chunker markdown` applies heading-aware splitting to every file, `--chunker recursive` restores the
 size-only behaviour. From Java, pass `new FormatAwareChunker()` (or `MarkdownChunker`) to
@@ -241,4 +243,3 @@ optional, and the only module with a native dependency) · `needle-eval` (metric
   Office documents need the planned Tika parser.
 - `needle-onnx` pins ONNX Runtime 1.23.0, the last release with Intel macOS (`osx-x64`) native
   libraries. CI also runs the current release on Linux, so the pin stays a packaging choice.
-- The ONNX cross-encoder reranker is still to come; `--reranker http` covers remote ones today.

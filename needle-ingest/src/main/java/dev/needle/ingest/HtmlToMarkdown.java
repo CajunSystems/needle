@@ -17,10 +17,20 @@ import org.jsoup.nodes.TextNode;
  */
 public final class HtmlToMarkdown {
 
-    /** Not content: code, styling, and page chrome repeated on every page of a site. */
+    /**
+     * Not content: code, styling, page chrome repeated on every page of a site, and form controls. A
+     * {@code <form>} itself is kept: ASP.NET WebForms and some CMS templates wrap the whole page in one.
+     */
     private static final Set<String> SKIPPED = Set.of(
             "script", "style", "noscript", "template", "svg", "canvas", "iframe", "nav", "footer", "head",
-            "button", "form", "select", "textarea");
+            "button", "input", "select", "option", "textarea");
+
+    /**
+     * Marks the start of a line this converter wrote as Markdown structure (heading, list item, fence), so
+     * {@link #tidy} can escape text that merely looks like structure. A private-use character, removed
+     * before the result leaves this class.
+     */
+    private static final char STRUCTURE = '';
 
     private static final Set<String> BLOCKS = Set.of(
             "p", "div", "section", "article", "main", "header", "aside", "blockquote", "figure", "figcaption",
@@ -34,9 +44,24 @@ public final class HtmlToMarkdown {
 
     public static Result convert(String html) {
         org.jsoup.nodes.Document doc = Jsoup.parse(html);
+        String title = doc.title().strip();
         StringBuilder out = new StringBuilder();
+        // Without an <h1>, the <title> is often the only text naming the page's topic. Making it the root
+        // heading puts it in every chunk's heading path, where BM25 and the embedder see it.
+        if (!title.isEmpty() && doc.body().selectFirst("h1") == null) {
+            out.append(STRUCTURE).append("# ").append(title.replaceAll("\\s+", " ")).append("\n\n");
+        }
         render(doc.body(), out, 0);
-        return new Result(doc.title().strip(), tidy(out.toString()));
+        String markdown = tidy(out.toString());
+        if (markdown.isEmpty() || markdown.equals("# " + title)) {
+            // Everything sat in skipped elements (a page that is all navigation, say). Plain text beats an
+            // empty document, which could never be found.
+            String text = doc.body().text().strip();
+            if (!text.isEmpty()) {
+                markdown = title.isEmpty() ? text : "# " + title + "\n\n" + text;
+            }
+        }
+        return new Result(title, markdown);
     }
 
     private static void render(Node node, StringBuilder out, int listDepth) {
@@ -59,7 +84,7 @@ public final class HtmlToMarkdown {
                 String title = el.text().strip();
                 if (!title.isEmpty()) {
                     paragraph(out);
-                    out.append("#".repeat(tag.charAt(1) - '0')).append(' ').append(title);
+                    out.append(STRUCTURE).append("#".repeat(tag.charAt(1) - '0')).append(' ').append(title);
                     paragraph(out);
                 }
             }
@@ -67,7 +92,8 @@ public final class HtmlToMarkdown {
                 paragraph(out);
                 String code = el.wholeText().replaceAll("^\\n+|\\s+$", "");
                 String fence = code.contains("```") ? "~~~" : "```";
-                out.append(fence).append(language(el)).append('\n').append(code).append('\n').append(fence);
+                out.append(STRUCTURE).append(fence).append(language(el)).append('\n').append(code).append('\n')
+                        .append(STRUCTURE).append(fence);
                 paragraph(out);
             }
             case "br" -> out.append('\n');
@@ -85,7 +111,7 @@ public final class HtmlToMarkdown {
             }
             case "li" -> {
                 line(out);
-                out.append("  ".repeat(Math.max(0, listDepth - 1))).append("- ");
+                out.append(STRUCTURE).append("  ".repeat(Math.max(0, listDepth - 1))).append("- ");
                 children(el, out, listDepth);
                 line(out);
             }
@@ -154,21 +180,35 @@ public final class HtmlToMarkdown {
 
     /**
      * Strips the spaces that inline whitespace leaves at line edges and collapses runs of blank lines,
-     * except inside fenced blocks, whose contents are kept verbatim.
+     * except inside fenced blocks, whose contents are kept verbatim. Text lines that a Markdown reader would
+     * take for structure ({@code # ...}, a fence, a setext underline) are backslash-escaped, so a paragraph
+     * reading "# not a heading" stays a paragraph.
      */
     private static String tidy(String text) {
         StringBuilder out = new StringBuilder(text.length());
         String fence = null;
         int blankRun = 0;
         for (String raw : text.split("\n", -1)) {
-            // List items keep their leading spaces: they are the nesting.
-            String line = fence != null ? raw
-                    : raw.stripLeading().startsWith("- ") ? raw.stripTrailing() : raw.strip();
-            if (fence == null && (line.startsWith("```") || line.startsWith("~~~"))) {
-                fence = line.substring(0, 3);
-            } else if (fence != null && raw.strip().equals(fence)) {
-                fence = null;
-                line = raw.strip();
+            String line;
+            if (fence != null) {
+                if (raw.indexOf(STRUCTURE) == 0 && raw.substring(1).equals(fence)) {
+                    fence = null;
+                    line = raw.substring(1);
+                } else {
+                    line = raw;
+                }
+            } else {
+                String trimmed = raw.strip();
+                if (!trimmed.isEmpty() && trimmed.charAt(0) == STRUCTURE) {
+                    // List items keep their leading spaces: they are the nesting.
+                    line = trimmed.substring(1).stripTrailing();
+                    String head = line.strip();
+                    if (head.startsWith("```") || head.startsWith("~~~")) {
+                        fence = head.substring(0, 3);
+                    }
+                } else {
+                    line = looksLikeStructure(trimmed) ? "\\" + trimmed : trimmed;
+                }
             }
             if (line.isEmpty() && fence == null) {
                 if (++blankRun > 1) {
@@ -180,5 +220,11 @@ public final class HtmlToMarkdown {
             out.append(line).append('\n');
         }
         return out.toString().strip();
+    }
+
+    /** What {@code MarkdownChunker} would read as a heading, a fence or a setext underline. */
+    private static boolean looksLikeStructure(String line) {
+        return line.startsWith("#") || line.startsWith("```") || line.startsWith("~~~")
+                || line.matches("=+") || line.matches("-+");
     }
 }

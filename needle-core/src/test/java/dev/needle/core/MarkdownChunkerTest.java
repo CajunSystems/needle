@@ -182,4 +182,45 @@ class MarkdownChunkerTest {
         assertEquals("A\n\ntext", md.text());
         assertEquals(text, plain.text());
     }
+
+    @Test
+    void aHugeHeadingCannotShrinkTheBodyBudget() {
+        // Reproduces a review finding: a 1,500-character heading used to leave a budget of 1 character,
+        // turning a 3,150-character body into 2,700 chunks.
+        String heading = "h".repeat(1500);
+        String body = "word ".repeat(630).strip();
+        List<Chunk> chunks = new MarkdownChunker().chunk(new Document("d", "# " + heading + "\n\n" + body));
+
+        assertTrue(chunks.size() <= 6, "chunks: " + chunks.size());
+        for (Chunk c : chunks) {
+            assertTrue(c.text().length() <= 1000, "within the limit: " + c.text().length());
+            assertTrue(c.text().startsWith("\u2026"), "the cut path is marked");
+        }
+        assertEquals(heading, chunks.get(0).metadata().get(MarkdownChunker.SECTION), "metadata keeps it whole");
+    }
+
+    @Test
+    void keepsTextBetweenRulesThatIsNotYaml() {
+        List<Chunk> chunks = chunk(1000, "---\n\n# Overview\n\nThe overview text.\n\n---\n\n# Next\n\nmore");
+        assertTrue(chunks.stream().anyMatch(c -> c.text().contains("The overview text.")), texts(chunks).toString());
+
+        chunks = chunk(1000, "---\nIntro text that matters\n---\n# Title\nbody here");
+        assertTrue(chunks.stream().anyMatch(c -> c.text().contains("Intro text that matters")), texts(chunks).toString());
+    }
+
+    @Test
+    void stripsFrontMatterWithNestedValuesAndComments() {
+        List<Chunk> chunks = chunk(1000, "---\n# a comment\ntitle: Hi\ntags:\n  - a\n  - b\n---\n# Hi\n\nBody.\n");
+
+        assertEquals(List.of("Hi\n\nBody."), texts(chunks));
+    }
+
+    @Test
+    void anEmptyHeadingAfterAFullSectionIsStillIndexed() {
+        String full = "x ".repeat(492).strip(); // 991 characters with its path: "### Deprecated" no longer fits
+        List<Chunk> chunks = chunk(1000, "## Parent\n\n" + full + "\n\n### Deprecated\n");
+
+        assertEquals(2, chunks.size(), "the parent was full, so the heading was not absorbed");
+        assertEquals("Parent > Deprecated", chunks.get(1).text());
+    }
 }

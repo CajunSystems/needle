@@ -69,4 +69,37 @@ class HtmlToMarkdownTest {
     void anEmptyHeadingIsDropped() {
         assertTrue(md("<h2> </h2><p>x</p>").startsWith("x"));
     }
+
+    @Test
+    void keepsAPageWrappedInAForm() {
+        // ASP.NET WebForms and some CMS templates wrap the whole body in one <form>.
+        assertEquals("# Rotate keys\n\nRun the rotate command.",
+                md("<html><body><form id='aspnetForm'><h1>Rotate keys</h1><p>Run the rotate command.</p>"
+                        + "<input name='q'><button>Go</button></form></body></html>"));
+    }
+
+    @Test
+    void fallsBackToPlainTextRatherThanAnEmptyDocument() {
+        assertEquals("Docs | Blog | About", md("<body><nav>Docs | Blog | About</nav></body>"));
+    }
+
+    @Test
+    void escapesTextThatWouldReadAsMarkdownStructure() {
+        assertEquals("# Real\n\nintro\n\n\\# not a heading\n\n\\---",
+                md("<h1>Real</h1><p>intro</p><p># not a heading</p><p>---</p>"));
+    }
+
+    @Test
+    void codeBlocksAreNotEscaped() {
+        assertEquals("```\n# a comment\n---\n```", md("<pre># a comment\n---</pre>"));
+    }
+
+    @Test
+    void theTitleBecomesTheRootHeadingWhenThereIsNoH1() {
+        assertEquals("# Rotating keys\n\n## Steps\n\nRun it.",
+                md("<html><head><title>Rotating keys</title></head><body><h2>Steps</h2><p>Run it.</p></body></html>"));
+        assertEquals("# Steps\n\nRun it.",
+                md("<html><head><title>Docs site</title></head><body><h1>Steps</h1><p>Run it.</p></body></html>"),
+                "an <h1> already names the page");
+    }
 }

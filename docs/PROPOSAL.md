@@ -110,7 +110,9 @@ Notes from (4a):
   document's chunks, so switching is safe for existing indexes.
 - **Measured (small, self-labelled):** uv docs, 63 pages, 35 queries labelled before the runs. HYBRID
   recall@5 0.814 -> 0.929 (paired bootstrap 95% CI [+0.03, +0.21]), LEXICAL recall@5 0.790 -> 0.843
-  ([+0.01, +0.11]); nDCG@10 gains within noise; SEMANTIC flat. 45% more chunks. A larger, independently
+  ([+0.01, +0.11]); no query worse. Bonferroni-corrected for the six comparisons, both intervals reach
+  zero ([+0.000, +0.257] and [+0.000, +0.129]): suggestive, not established. nDCG@10 gains within noise;
+  SEMANTIC flat. 45% more chunks. Set and steps in `docs/eval/`. A larger, independently
   labelled Markdown set is needed before claiming more; the gain is plausibly the heading path in the
   chunk text, which an ablation (path in metadata only) would confirm.
 

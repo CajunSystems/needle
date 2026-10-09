@@ -34,6 +34,8 @@ public final class MarkdownChunker implements Chunker {
     private static final String PATH_SEPARATOR = " > ";
     private static final Pattern ATX = Pattern.compile("^ {0,3}(#{1,6})(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$");
     private static final Pattern SETEXT = Pattern.compile("^ {0,3}(=+|-+)[ \\t]*$");
+    private static final Pattern YAML_KEY = Pattern.compile("^[A-Za-z0-9_\"'][^:]*:(\\s|$)");
+    private static final int MAX_FRONT_MATTER_LINES = 200;
     private static final Pattern FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})");
 
     private final int maxChars;
@@ -56,6 +58,16 @@ public final class MarkdownChunker implements Chunker {
             return String.join(PATH_SEPARATOR, path);
         }
 
+        /**
+         * The path as rendered at the top of a chunk, cut to at most {@code max} characters so that a huge
+         * heading (an HTML {@code <h2>} wrapping a paragraph, a deep chain of headings) cannot eat the size
+         * budget and turn one section into thousands of tiny chunks. The innermost headings are kept.
+         */
+        String breadcrumb(int max) {
+            String full = breadcrumb();
+            return full.length() <= max ? full : "\u2026" + full.substring(full.length() - (max - 1));
+        }
+
         String headingLine() {
             return "#".repeat(level) + " " + path.get(path.size() - 1);
         }
@@ -68,7 +80,7 @@ public final class MarkdownChunker implements Chunker {
         int i = 0;
         while (i < sections.size()) {
             Section head = sections.get(i);
-            String crumb = head.breadcrumb();
+            String crumb = head.breadcrumb(maxCrumb());
             if (head.body().isEmpty() && !subtreeFits(sections, i)) {
                 // A bare heading would otherwise absorb only its first subsection and label it with the
                 // parent's path; its subsections carry its title in their own paths instead.
@@ -89,10 +101,16 @@ public final class MarkdownChunker implements Chunker {
                 group.append(merged);
                 next++;
             }
-            for (String piece : pieces(crumb, group.toString())) {
+            List<String> pieces = pieces(crumb, group.toString());
+            if (pieces.isEmpty() && next == i + 1 && !crumb.isEmpty()) {
+                // A heading with no text and no subsections that its parent could not absorb (it was
+                // full): keep it as a one-line chunk so its words stay findable.
+                pieces = List.of(crumb);
+            }
+            for (String piece : pieces) {
                 Map<String, String> metadata = new HashMap<>(doc.metadata());
-                if (!crumb.isEmpty()) {
-                    metadata.put(SECTION, crumb);
+                if (!head.path().isEmpty()) {
+                    metadata.put(SECTION, head.breadcrumb()); // the full path, even when the text shows a cut one
                 }
                 int ordinal = chunks.size();
                 chunks.add(new Chunk(doc.id() + "#" + ordinal, doc.id(), ordinal, piece, metadata));
@@ -110,7 +128,12 @@ public final class MarkdownChunker implements Chunker {
             Section sub = sections.get(j);
             all.append("\n\n").append(sub.headingLine()).append("\n\n").append(sub.body());
         }
-        return render(head.breadcrumb(), all.toString().strip()).length() <= maxChars;
+        return render(head.breadcrumb(maxCrumb()), all.toString().strip()).length() <= maxChars;
+    }
+
+    /** A quarter of the size limit: the body always keeps at least three quarters of every chunk. */
+    private int maxCrumb() {
+        return Math.max(1, maxChars / 4);
     }
 
     private static String render(String crumb, String body) {
@@ -298,16 +321,34 @@ public final class MarkdownChunker implements Chunker {
         return line.length() - line.stripLeading().length() <= 3;
     }
 
-    /** YAML front matter ({@code ---} on the first line through the next {@code ---} or {@code ...}). */
+    /**
+     * YAML front matter: {@code ---} on the first line, then {@code key: value} lines, closed by {@code ---}
+     * or {@code ...} within {@value #MAX_FRONT_MATTER_LINES} lines. Anything else is left alone: a document
+     * may well open with a horizontal rule, and silently dropping real text is worse than indexing some
+     * metadata.
+     */
     private static String stripFrontMatter(String text) {
-        String t = text.startsWith("﻿") ? text.substring(1) : text;
-        if (!t.startsWith("---\n") && !t.startsWith("---\r\n")) {
+        String t = text.startsWith("\uFEFF") ? text.substring(1) : text;
+        List<String> lines = t.lines().limit(MAX_FRONT_MATTER_LINES + 1L).toList();
+        if (lines.size() < 2 || !lines.get(0).strip().equals("---")) {
             return t;
         }
-        Matcher end = Pattern.compile("(?m)^(?:---|\\.\\.\\.)[ \\t]*$").matcher(t);
-        if (end.find(3) && end.start() > 0) {
-            int after = end.end();
-            return t.substring(Math.min(t.length(), after)).stripLeading();
+        boolean sawKey = false;
+        for (int i = 1; i < lines.size(); i++) {
+            String line = lines.get(i);
+            String stripped = line.strip();
+            if (stripped.equals("---") || stripped.equals("...")) {
+                // "---" twice with nothing YAML-like between is two rules, not metadata.
+                return sawKey ? String.join("\n", t.lines().skip(i + 1L).toList()).stripLeading() : t;
+            }
+            if (stripped.isEmpty() || stripped.startsWith("#")) {
+                continue; // blank lines and YAML comments
+            }
+            if (YAML_KEY.matcher(line).find()) {
+                sawKey = true;
+            } else if (!sawKey || !(Character.isWhitespace(line.charAt(0)) || stripped.startsWith("- "))) {
+                return t; // neither a key, a nested value nor a list item: not YAML
+            }
         }
         return t;
     }
