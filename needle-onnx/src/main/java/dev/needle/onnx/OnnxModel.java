@@ -26,7 +26,7 @@ public record OnnxModel(
         String queryPrefix,
         boolean lowercase,
         int maxTokens,
-        Map<String, String> sha256) {
+        Map<String, String> sha256) implements HubModel {
 
     /**
      * Default: 384 dimensions, 33M parameters, CLS pooling, strong on MTEB retrieval for its size, and
@@ -77,6 +77,7 @@ public record OnnxModel(
     }
 
     /** The repo-relative files needed to embed: the graph and its vocabulary. */
+    @Override
     public List<String> files() {
         return List.of(onnxPath, vocabPath);
     }

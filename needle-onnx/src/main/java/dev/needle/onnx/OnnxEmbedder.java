@@ -1,17 +1,9 @@
 package dev.needle.onnx;
 
-import ai.onnxruntime.OnnxTensor;
-import ai.onnxruntime.OrtEnvironment;
-import ai.onnxruntime.OrtException;
-import ai.onnxruntime.OrtSession;
 import dev.needle.api.spi.Embedder;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * Embedder that runs a sentence-transformer model in this JVM with ONNX Runtime: no API key, no sidecar
@@ -30,15 +22,8 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
     /** Documents per inference call. Larger batches amortise less than they cost in peak memory. */
     public static final int DEFAULT_BATCH_SIZE = 16;
 
-    private static final String INPUT_IDS = "input_ids";
-    private static final String ATTENTION_MASK = "attention_mask";
-    private static final String TOKEN_TYPE_IDS = "token_type_ids";
-
     private final OnnxModel model;
-    private final WordPieceTokenizer tokenizer;
-    private final OrtEnvironment environment;
-    private final OrtSession session;
-    private final Set<String> inputNames;
+    private final BertSession bert;
     private final int batchSize;
     private final int maxTokens;
 
@@ -46,61 +31,8 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
         this.model = b.model;
         this.batchSize = b.batchSize;
         this.maxTokens = b.maxTokens == 0 ? b.model.maxTokens() : Math.min(b.maxTokens, b.model.maxTokens());
-
-        Path onnx;
-        Path vocab;
-        if (b.modelDir != null) {
-            onnx = resolveLocal(b.modelDir, b.model.onnxPath());
-            vocab = resolveLocal(b.modelDir, b.model.vocabPath());
-        } else {
-            ModelCache cache = b.cache != null ? b.cache : new ModelCache();
-            cache.ensure(b.model);
-            onnx = cache.resolve(b.model, b.model.onnxPath());
-            vocab = cache.resolve(b.model, b.model.vocabPath());
-        }
-
-        this.tokenizer = WordPieceTokenizer.fromVocab(vocab, b.model.lowercase());
-        this.environment = OrtEnvironment.getEnvironment();
-        this.session = openSession(environment, onnx, b.threads);
-        this.inputNames = session.getInputNames();
-        if (!inputNames.contains(INPUT_IDS) || !inputNames.contains(ATTENTION_MASK)) {
-            // The caller never receives an embedder to close, so the ~130 MB session must be released here.
-            closeQuietly(session);
-            throw new ModelException("ONNX model " + onnx + " does not look like a BERT encoder; expected inputs "
-                    + INPUT_IDS + " and " + ATTENTION_MASK + ", found " + inputNames);
-        }
-    }
-
-    private static OrtSession openSession(OrtEnvironment environment, Path onnx, int threads) {
-        try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            if (threads > 0) {
-                options.setIntraOpNumThreads(threads);
-            }
-            return environment.createSession(onnx.toString(), options);
-        } catch (OrtException e) {
-            throw new ModelException("Cannot load ONNX model " + onnx + ": " + e.getMessage(), e);
-        }
-    }
-
-    private static void closeQuietly(OrtSession session) {
-        try {
-            session.close();
-        } catch (OrtException ignored) {
-            // Already failing with a more useful message.
-        }
-    }
-
-    private static Path resolveLocal(Path dir, String repoPath) {
-        Path flat = dir.resolve(ModelCache.fileName(repoPath));
-        if (Files.isRegularFile(flat)) {
-            return flat;
-        }
-        Path nested = dir.resolve(repoPath);
-        if (Files.isRegularFile(nested)) {
-            return nested;
-        }
-        throw new ModelException("Model directory " + dir + " has neither " + flat.getFileName()
-                + " nor " + repoPath);
+        this.bert = BertSession.load(b.model, b.model.onnxPath(), b.model.vocabPath(), b.model.lowercase(),
+                b.modelDir, b.cache, b.threads);
     }
 
     public static Builder builder() {
@@ -139,41 +71,18 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
     }
 
     private List<float[]> infer(List<String> texts) {
-        WordPieceTokenizer.Batch batch = tokenizer.encodeBatch(texts, maxTokens);
-        Map<String, OnnxTensor> inputs = new LinkedHashMap<>(4);
-        try {
-            inputs.put(INPUT_IDS, OnnxTensor.createTensor(environment, batch.inputIds()));
-            inputs.put(ATTENTION_MASK, OnnxTensor.createTensor(environment, batch.attentionMask()));
-            if (inputNames.contains(TOKEN_TYPE_IDS)) {
-                // All zeros: Needle encodes single texts, never sentence pairs, but BERT graphs often
-                // declare the input anyway.
-                inputs.put(TOKEN_TYPE_IDS, OnnxTensor.createTensor(environment,
-                        new long[batch.size()][batch.width()]));
-            }
-            try (OrtSession.Result result = session.run(inputs)) {
-                Object value = result.get(0).getValue();
-                if (!(value instanceof float[][][] tokenVectors)) {
-                    throw new ModelException("Expected the model's first output to be "
-                            + "[batch][tokens][hidden] floats, got " + value.getClass().getSimpleName());
-                }
-                return Pooler.pool(tokenVectors, batch.attentionMask(), model.pooling(),
-                        model.dimensions(), model.id());
-            }
-        } catch (OrtException e) {
-            throw new ModelException("Inference failed: " + e.getMessage(), e);
-        } finally {
-            inputs.values().forEach(OnnxTensor::close);
+        WordPieceTokenizer.Batch batch = bert.tokenizer().encodeBatch(texts, maxTokens);
+        Object value = bert.run(batch.inputIds(), batch.attentionMask(), null);
+        if (!(value instanceof float[][][] tokenVectors)) {
+            throw new ModelException("Expected the model's first output to be "
+                    + "[batch][tokens][hidden] floats, got " + value.getClass().getSimpleName());
         }
+        return Pooler.pool(tokenVectors, batch.attentionMask(), model.pooling(), model.dimensions(), model.id());
     }
 
     @Override
     public void close() {
-        try {
-            session.close();
-        } catch (OrtException e) {
-            throw new ModelException("Cannot release ONNX session: " + e.getMessage(), e);
-        }
-        // OrtEnvironment is a shared singleton; other embedders may still need it, so it is not closed.
+        bert.close();
     }
 
     public static final class Builder {
@@ -216,7 +125,7 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
             return this;
         }
 
-        /** Intra-op threads for ONNX Runtime; 0 leaves its default (one per core). */
+        /** Intra-op threads for ONNX Runtime; 0 uses {@code $NEEDLE_ONNX_THREADS}, else one per core. */
         public Builder threads(int threads) {
             this.threads = threads;
             return this;

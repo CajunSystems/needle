@@ -85,6 +85,9 @@ cached. Override the location with `$NEEDLE_CACHE_DIR`, mirror with `$HF_ENDPOIN
 `$NEEDLE_OFFLINE=1` to fail rather than download. For air-gapped machines, copy a prepared directory and
 pass `--onnx-model-dir`.
 
+ONNX Runtime uses every core by default: fastest, but a long indexing job will keep a laptop's fans
+running. Set `$NEEDLE_ONNX_THREADS` (e.g. `2`) to cap it; this applies to the ONNX reranker too.
+
 Unlike the other embedders, `OnnxEmbedder` holds a native session, so close it when you are done (the
 CLI does). Tokenization is a pure-Java WordPiece implementation, tested for exact parity with Hugging
 Face `tokenizers`, so there is no second native library to install.
@@ -96,8 +99,36 @@ recall@1 from 0.083 to 0.833, with search latency unchanged. Measure it on your 
 
 ## Reranking
 
-A reranker re-scores the best fused candidates with a cross-encoder, which is usually the biggest single
-quality gain over plain hybrid retrieval. Any Cohere/Jina/vLLM-style `/rerank` endpoint works:
+A reranker re-scores the best fused candidates with a cross-encoder, which is often the biggest single
+quality gain over plain hybrid retrieval - but not on every corpus, and it costs far more time than the
+retrieval itself, so measure before enabling it (below). The simplest one runs in-process, with no API key:
+
+```bash
+needle query "rotate api keys" --embedder onnx --reranker onnx            # --rerank-depth 50 by default
+```
+
+```java
+try (OnnxReranker reranker = OnnxReranker.createDefault()) {   // ms-marco-MiniLM-L6-v2
+    Needle needle = Needle.builder().indexDir(dir).embedder(embedder)
+            .reranker(reranker).rerankDepth(20).build();
+}
+```
+
+The default model is [ms-marco-MiniLM-L6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2)
+(~91 MB, downloaded, pinned and verified exactly like the ONNX embedder; `--rerank-onnx-model-dir` for
+air-gapped machines). It reranks English text; multilingual cross-encoders use a different tokenizer and
+are reachable through `--reranker http`. A reranker writes nothing into the index, so it can be switched
+on, off or changed without re-indexing.
+
+Measured on [BEIR SciFact](https://github.com/beir-cellar/beir) (5,183 abstracts, 300 test queries),
+HYBRID with the ONNX embedder, depth 50, 2 threads on a 2019 Intel i7: nDCG@10 0.705 -> 0.710, nDCG@1
+0.587 -> 0.603, recall@10 0.837 -> 0.826 - none of it distinguishable from noise (paired bootstrap 95%
+intervals all span zero; 54 queries better, 51 worse). p50 latency went from 5.5 ms to 2.3 s. A small
+MS MARCO model does not add much on top of bge-small hybrid retrieval for scientific claims; it may do
+better on web-style questions or over a weaker first stage. `needle eval --reranker onnx` answers that
+for your data, and `--rerank-depth` trades quality for latency roughly linearly.
+
+A remote reranker works the same way. Any Cohere/Jina/vLLM-style `/rerank` endpoint works:
 
 ```bash
 export RERANK_API_KEY=...

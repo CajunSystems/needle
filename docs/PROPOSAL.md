@@ -93,8 +93,25 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
-rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker; (4) query
+rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker - *done*; (4) query
 rewriting, structure-aware chunking, Tika parsing.
+
+Notes from (3b):
+
+- **Default reranker is ms-marco-MiniLM-L6-v2**, because it is BERT WordPiece: the tokenizer from (3a)
+  covers it unchanged (same vocabulary as bge-small). Stronger multilingual rerankers (bge-reranker,
+  Jina v2, mxbai) use SentencePiece/XLM-R tokenizers; they stay reachable through the HTTP reranker until
+  a second tokenizer earns its place in the eval.
+- **Pair encoding matches the reference exactly**, including `longest_first` truncation, and the Java
+  logits match onnxruntime in Python to 1e-3, so ranking differences can only come from the model.
+- **Scores are raw logits**, the model's declared activation; they are only compared within one list.
+- **Measured: no significant gain on SciFact.** HYBRID (bge-small) nDCG@10 0.705 -> 0.710 with rerank
+  depth 50, 300 queries; paired bootstrap 95% CI [-0.024, +0.034]; p50 latency 5.5 ms -> 2.3 s on 2
+  CPU threads. The reranker therefore stays opt-in. Next candidates to measure: a larger WordPiece
+  cross-encoder (MiniLM-L12), lower depths, and other query styles (web questions) where MS MARCO
+  training should transfer better.
+- **`NEEDLE_ONNX_THREADS`** caps ONNX Runtime's threads. The default, one per core, is fastest but
+  ran a laptop hot for the whole 20-minute SciFact index build.
 
 Notes from (3a):
 
