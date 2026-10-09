@@ -426,6 +426,22 @@ class MainTest {
     }
 
     @Test
+    void markdownIsChunkedAtHeadingsByDefault(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("guide.md"), "# Guide\n\n## Install\n\n" + "Run the installer. ".repeat(40)
+                + "\n\n## Uninstall\n\n" + "Drag the app to the bin. ".repeat(40));
+        Files.writeString(docs.resolve("page.html"), "<h1>Keys</h1><p>Rotate them often.</p><script>x()</script>");
+        String index = tmp.resolve("idx").toString();
+
+        run(0, "index", docs.toString(), "-i", index);
+
+        String out = run(0, "query", "bin", "-i", index, "-k", "1");
+        assertTrue(out.contains("Guide > Uninstall"), "the hit is prefixed with its heading path: " + out);
+        out = run(0, "query", "rotate", "-i", index, "-k", "1");
+        assertTrue(out.contains("Keys") && !out.contains("<h1>") && !out.contains("x()"), "HTML is converted: " + out);
+    }
+
+    @Test
     void helpListsTheOnnxEmbedder() {
         String out = run(0, "index", "--help");
 

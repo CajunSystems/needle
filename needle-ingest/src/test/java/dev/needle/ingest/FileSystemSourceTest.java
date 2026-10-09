@@ -63,4 +63,24 @@ class FileSystemSourceTest {
             assertEquals(List.of(), docs.toList());
         }
     }
+
+    @Test
+    void convertsHtmlToMarkdownAndTagsStructuredFormats(@TempDir Path root) throws Exception {
+        Files.writeString(root.resolve("page.html"),
+                "<html><head><title>Keys</title></head><body><h1>Rotate</h1><p>Use the console.</p></body></html>");
+        Files.writeString(root.resolve("notes.md"), "# Notes");
+        Files.writeString(root.resolve("plain.txt"), "plain");
+
+        try (Stream<Document> docs = new FileSystemSource(root).documents()) {
+            List<Document> list = docs.toList();
+            Document html = list.stream().filter(d -> d.id().equals("page.html")).findFirst().orElseThrow();
+            assertEquals("# Rotate\n\nUse the console.", html.text());
+            assertEquals("Keys", html.metadata().get("title"));
+            assertEquals("markdown", html.metadata().get(FileSystemSource.FORMAT));
+            Document md = list.stream().filter(d -> d.id().equals("notes.md")).findFirst().orElseThrow();
+            assertEquals("markdown", md.metadata().get(FileSystemSource.FORMAT));
+            Document txt = list.stream().filter(d -> d.id().equals("plain.txt")).findFirst().orElseThrow();
+            assertEquals(null, txt.metadata().get(FileSystemSource.FORMAT));
+        }
+    }
 }

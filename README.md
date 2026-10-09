@@ -60,6 +60,47 @@ add `--prune` to also remove documents that no longer exist on disk (only for an
 source). `query` opens the index read-only, so it never blocks on, or conflicts with, a running `index`.
 OpenAI `text-embedding-3-*` models default to `--embed-dims 1024` to fit Lucene's limit.
 
+## Chunking
+
+`needle index` splits Markdown and HTML at their headings (`--chunker auto`, the default) and everything
+else by size (`RecursiveChunker`: paragraphs, then lines, sentences, words; 1000 characters, 150 overlap).
+
+A heading-aware chunk is a section, together with its subsections when they fit, and starts with its
+heading path:
+
+```
+Guide > Install > macOS
+
+Drag the app to Applications, then ...
+```
+
+The path is also stored as `section` metadata and shown with each hit. A passage that never repeats the
+words of its headings ("drag the app...") still matches a query about installing on macOS, and a reader
+can see where a hit came from. Fenced code blocks are never split unless one alone exceeds the limit,
+`#` lines inside them are not headings, and YAML front matter is dropped. HTML is converted to Markdown
+on read (headings, lists, code and tables kept; scripts, styles, navigation and footers dropped), and its
+`<title>` is stored as `title` metadata.
+
+Measured on uv's documentation (63 hand-written pages at tag 0.8.0; 35 queries written and labelled
+before the runs, by the same author as this chunker, so treat it as a sanity check rather than a
+benchmark), ONNX embedder, `recursive` -> `auto`:
+
+| | LEXICAL | SEMANTIC | HYBRID |
+|---|---|---|---|
+| recall@5 | 0.790 -> 0.843 | 0.833 -> 0.900 | 0.814 -> 0.929 |
+| nDCG@10 | 0.729 -> 0.770 | 0.818 -> 0.820 | 0.805 -> 0.828 |
+
+The recall@5 gains for LEXICAL and HYBRID hold up under a paired bootstrap (95% intervals above zero; no
+query got worse); the nDCG@10 gains are within noise, and SEMANTIC is unchanged. The index had 45% more
+chunks (821 vs 566), since sections are often shorter than the size limit, so embedding takes
+proportionally longer.
+
+`--chunker markdown` applies heading-aware splitting to every file, `--chunker recursive` restores the
+size-only behaviour. From Java, pass `new FormatAwareChunker()` (or `MarkdownChunker`) to
+`Needle.builder().chunker(...)`; the library default stays `RecursiveChunker`. `FormatAwareChunker` picks
+by the `format` metadata that `FileSystemSource` sets, so documents from your own sources opt in with
+`format=markdown`.
+
 ## In-process embeddings (no API key)
 
 `--embedder onnx` runs a real sentence-transformer inside the JVM with ONNX Runtime: no key, no sidecar
@@ -196,7 +237,8 @@ optional, and the only module with a native dependency) · `needle-eval` (metric
 ## Limits
 
 - Vectors up to 1024 dimensions (Lucene HNSW limit).
-- Chunk sizes are in characters, not tokens. Plain-text sources only (txt, md, html, csv, json, ...).
+- Chunk sizes are in characters, not tokens. Text formats only (txt, md, html, csv, json, ...); PDF and
+  Office documents need the planned Tika parser.
 - `needle-onnx` pins ONNX Runtime 1.23.0, the last release with Intel macOS (`osx-x64`) native
   libraries. CI also runs the current release on Linux, so the pin stays a packaging choice.
 - The ONNX cross-encoder reranker is still to come; `--reranker http` covers remote ones today.

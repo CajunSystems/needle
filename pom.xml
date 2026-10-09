@@ -27,6 +27,7 @@
     <lucene.version>10.3.2</lucene.version>
     <jackson.version>2.19.2</jackson.version>
     <picocli.version>4.7.7</picocli.version>
+    <jsoup.version>1.23.2</jsoup.version>
     <!--
       Pinned deliberately: ONNX Runtime stopped publishing osx-x64 (Intel Mac) native libraries after
       1.23.0, so later versions cannot load there at all. 1.23.0 is the newest release that still covers
@@ -88,6 +89,11 @@
         <groupId>info.picocli</groupId>
         <artifactId>picocli</artifactId>
         <version>${picocli.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jsoup</groupId>
+        <artifactId>jsoup</artifactId>
+        <version>${jsoup.version}</version>
       </dependency>
       <dependency>
         <groupId>org.junit</groupId>
