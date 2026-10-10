@@ -105,21 +105,32 @@ Notes from (4c):
   The hypothetical answer is embedded with `embedDocuments`, so asymmetric embedders treat it as a passage.
 - **The Claude implementation is its own module, `needle-anthropic`**, on the official Java SDK (Kotlin
   stdlib and OkHttp come with it, so it stays out of the core). Structured output fixes the response shape;
-  `fallbacks: "default"` lets the API re-run a request a safety classifier declines on another model.
-  Default model `claude-opus-5-5` at low effort.
+  for Opus, `fallbacks: "default"` lets the API re-run a request a safety classifier declines on another
+  model (Haiku has no server-side fallback). Low effort.
+- **Default model Claude Haiku 5.5, Opus 5.5 one flag away** (`--rewrite-model claude-opus-5-5`,
+  `AnthropicQueryRewriter.OPUS`). Haiku keeps most of the gain at about 1/40 of the price and 1.6x less
+  latency; Opus rewrites somewhat better (table below). Both are documented in the README.
 - **Failures:** a refused or truncated response means "no rewrite" and the search goes on; an API or
   network error fails the search, like a reranker error, rather than silently degrading.
-- **Off by default, and it stays off.** It works, but it costs one API call (3-5 s with the default
-  model) per query, against the "fast path first" principle. It fits the M4 `deep` mode; a faster model
+- **Off by default, and it stays off.** It works, but it costs one API call per query (2.5 s with Haiku,
+  3.9 s with Opus), against the "fast path first" principle. It fits the M4 `deep` mode; a faster model
   should be measured before it is offered for interactive search.
-- **Measured (small, self-labelled, and Claude knows uv):** uv docs, 35 queries, ONNX embedder. HYBRID
-  nDCG@10 0.828 -> 0.970 (paired bootstrap 95% CI [+0.065, +0.220]; Bonferroni over nine comparisons
-  [+0.038, +0.254]), MRR@10 0.837 -> 0.986 ([+0.050, +0.250]), recall@5 0.929 -> 0.981 ([+0.000, +0.124]);
-  17 queries better, 3 worse on nDCG@10. LEXICAL and SEMANTIC gain similarly. Without the hypothetical
-  answer HYBRID nDCG@10 is 0.935 ([+0.036, +0.179] over the baseline), so most of the gain comes from the
-  rewritten queries (the two runs used separate API calls, so the split is approximate). Rewriting took
-  3.9 s per query on average (2.9 s without the hypothetical answer). Claude's prior knowledge of uv
-  likely helps, the hypothetical answer most of all; a corpus it has not seen is needed to size that.
+- **Measured (small, self-labelled, and Claude knows uv):** uv docs, 35 queries, ONNX embedder, HYBRID:
+
+  | | baseline | Haiku 5.5 | Opus 5.5 |
+  |---|---|---|---|
+  | nDCG@10 | 0.828 | 0.937 [+0.045, +0.182] | 0.970 [+0.065, +0.220] |
+  | MRR@10 | 0.837 | 0.971 [+0.052, +0.226] | 0.986 [+0.050, +0.250] |
+  | recall@5 | 0.929 | 0.981 [+0.000, +0.124] | 0.981 [+0.000, +0.124] |
+  | rewriting, s/query | - | 2.5 | 3.9 |
+
+  Brackets are paired bootstrap 95% CIs of the difference from the baseline; the nDCG@10 and MRR@10 gains
+  stay above zero after Bonferroni over nine comparisons, for both models. On nDCG@10, Haiku improved 15
+  queries and hurt 3, Opus 17 and 3. Haiku - Opus nDCG@10 is -0.032 [-0.072, +0.006] (Opus better on 8
+  queries, Haiku on 2): probably a real but small gap that 35 queries cannot confirm. LEXICAL and SEMANTIC
+  gain similarly. With Opus and no hypothetical answer, HYBRID nDCG@10 is 0.935, so most of the gain comes
+  from the rewritten queries (separate API calls, so the split is approximate). Claude's prior knowledge of
+  uv likely helps, the hypothetical answer most of all; a corpus it has not seen is needed to size that.
 
 Notes from (4b):
 

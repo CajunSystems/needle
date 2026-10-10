@@ -250,26 +250,42 @@ needle query "pin the python version" --embedder onnx --rewriter anthropic \
 ```
 
 ```java
-try (AnthropicQueryRewriter rewriter = AnthropicQueryRewriter.builder()   // claude-opus-5-5, low effort
+try (AnthropicQueryRewriter rewriter = AnthropicQueryRewriter.builder()   // claude-haiku-5-5, low effort
         .corpus("the documentation of uv, a Python package manager")      // optional, helps vocabulary
+        // .model(AnthropicQueryRewriter.OPUS)                             // better rewrites, slower, pricier
         .build()) {
     Needle needle = Needle.builder().indexDir(dir).embedder(embedder).queryRewriter(rewriter).build();
 }
 ```
 
-It costs one API call per search, **about 3-5 s with the default model**, so it suits research-style
-search rather than search-as-you-type; `--rewrite-model` picks another Claude model. `--rewrite-queries`
-caps the extra queries (default 3) and `--no-rewrite-hyde` drops the hypothetical answer. If a request is
-refused or cut off, the search uses the original query alone; API and network errors fail the search.
-`--explain` prints the rewrites, and `Hit.stageRanks` names the list that found each hit (`lexical:r2`,
-`semantic:hyde`, ...).
+Two models have been measured. The default is Claude Haiku 5.5; `--rewrite-model claude-opus-5-5` (or
+`.model(AnthropicQueryRewriter.OPUS)`) switches to Claude Opus 5.5. On the uv docs set (35 queries, see
+`docs/eval/`), HYBRID mode:
 
-On the uv docs set (35 queries, see `docs/eval/`), HYBRID nDCG@10 went from 0.828 to 0.970 (paired
-bootstrap 95% CI for the difference [+0.065, +0.220]) and MRR@10 from 0.837 to 0.986. Claude knows uv well,
-so expect less on documents it has never seen. `needle eval ... --rewriter anthropic` reports every mode
-with and without rewriting (`HYBRID`, `HYBRID+rewrite`) on your own queries; it rewrites each query once
-and reports that time separately from search latency. `SearchRequest.withRewrite(false)` skips the
-rewriter for one request.
+| | no rewriting | Haiku 5.5 (default) | Opus 5.5 |
+|---|---|---|---|
+| nDCG@10 | 0.828 | 0.937 | 0.970 |
+| MRR@10 | 0.837 | 0.971 | 0.986 |
+| recall@5 | 0.929 | 0.981 | 0.981 |
+| rewriting time per query | - | ~2.5 s | ~3.9 s |
+| price per million tokens (input / output) | - | $0.10 / $0.50 | $4 / $20 |
+
+Both gains over no rewriting are clear (paired bootstrap 95% CI for nDCG@10: Haiku [+0.045, +0.182], Opus
+[+0.065, +0.220]). Opus was better on 8 queries and Haiku on 2, but the set is too small to separate them
+(Haiku - Opus nDCG@10 [-0.072, +0.006]). Pick Opus when rewrite quality matters more than cost and a
+second of latency. Claude knows uv well, so expect smaller gains on documents it has never seen.
+
+Either way it costs one API call per search, seconds rather than milliseconds, so it suits research-style
+search rather than search-as-you-type. `--rewrite-queries` caps the extra queries (default 3) and
+`--no-rewrite-hyde` drops the hypothetical answer. If a request is refused or cut off, the search uses the
+original query alone (with Opus the API first retries a refusal on another model; Haiku has no such
+fallback). API and network errors fail the search. `--explain` prints the rewrites, and `Hit.stageRanks`
+names the list that found each hit (`lexical:r2`, `semantic:hyde`, ...).
+
+`needle eval ... --rewriter anthropic` reports every mode with and without rewriting (`HYBRID`,
+`HYBRID+rewrite`) on your own queries, so you can compare the two models on your data; it rewrites each
+query once and reports that time separately from search latency. `SearchRequest.withRewrite(false)` skips
+the rewriter for one request.
 
 ## Measuring quality
 

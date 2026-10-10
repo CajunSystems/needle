@@ -76,14 +76,16 @@ class AnthropicQueryRewriterTest {
             assertEquals("uv writes resolved versions to uv.lock.", rewrite.hypotheticalAnswer());
         }
         JsonNode request = requests.get(0);
-        assertEquals("claude-opus-5-5", request.get("model").asText());
+        assertEquals("claude-haiku-5-5", request.get("model").asText());
         assertEquals("<query>how does uv pin versions</query>",
                 request.get("messages").get(0).get("content").asText());
         assertTrue(request.get("system").asText().contains("the uv documentation"));
         assertEquals("low", request.get("output_config").get("effort").asText());
         assertEquals("json_schema", request.get("output_config").get("format").get("type").asText());
-        assertEquals("default", request.get("fallbacks").asText());
-        assertTrue(betaHeaders.get(0).contains("server-side-fallback-2026-07-01"), betaHeaders.get(0));
+        // Haiku has no server-side fallback, so none is requested.
+        assertFalse(request.has("fallbacks"));
+        String beta = betaHeaders.get(0);
+        assertTrue(beta == null || !beta.contains("server-side-fallback"), beta);
     }
 
     @Test
@@ -115,14 +117,14 @@ class AnthropicQueryRewriterTest {
     }
 
     @Test
-    void modelsWithoutServerSideFallbacksDoNotSendThem() throws IOException {
+    void opusAsksForServerSideFallbacks() throws IOException {
         body = message("end_turn", "{\"queries\":[],\"hypotheticalAnswer\":\"\"}");
-        try (AnthropicQueryRewriter r = rewriter().model("claude-haiku-5-5").build()) {
+        try (AnthropicQueryRewriter r = rewriter().model(AnthropicQueryRewriter.OPUS).build()) {
             assertTrue(r.rewrite("q").isEmpty());
         }
-        assertFalse(requests.get(0).has("fallbacks"));
-        String beta = betaHeaders.get(0);
-        assertTrue(beta == null || !beta.contains("server-side-fallback"), beta);
+        assertEquals("claude-opus-5-5", requests.get(0).get("model").asText());
+        assertEquals("default", requests.get(0).get("fallbacks").asText());
+        assertTrue(betaHeaders.get(0).contains("server-side-fallback-2026-07-01"), betaHeaders.get(0));
     }
 
     @Test

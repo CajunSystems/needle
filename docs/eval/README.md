@@ -38,4 +38,5 @@ needle eval docs/eval/uv-docs-0.8.0.jsonl -i /tmp/uv-idx-auto --embedder onnx --
     --rewrite-corpus "the documentation of uv, a Python package and project manager"
 ```
 
-Rewrites are sampled, so repeated runs differ slightly.
+This uses the default Claude Haiku 5.5; add `--rewrite-model claude-opus-5-5` for Opus 5.5. Rewrites are
+sampled, so repeated runs differ slightly.

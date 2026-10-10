@@ -15,7 +15,8 @@ final class RewriterOptions {
     Kind kind;
 
     @Option(names = "--rewrite-model",
-            description = "Claude model for --rewriter anthropic (default: " + AnthropicQueryRewriter.DEFAULT_MODEL + ")")
+            description = "Claude model for --rewriter anthropic (default: " + AnthropicQueryRewriter.DEFAULT_MODEL
+                    + ", fast and cheap; " + AnthropicQueryRewriter.OPUS + " rewrites better but is slower and costs more)")
     String model;
 
     @Option(names = "--rewrite-corpus",

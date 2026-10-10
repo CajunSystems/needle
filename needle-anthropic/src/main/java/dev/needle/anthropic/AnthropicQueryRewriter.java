@@ -26,15 +26,18 @@ import java.util.Set;
  * abbreviations spelled out, compound questions split) plus a short hypothetical answer for HyDE-style
  * semantic search.
  *
- * <p>One API call per search, so this adds network latency to every query; enable it where recall matters
- * more than milliseconds. A refused or cut-off response falls back to the original query alone; API and
- * network failures throw {@link RewriteException}.
+ * <p>One API call per search, so this adds network latency to every query (about 2.5 s with the default
+ * {@value #DEFAULT_MODEL}, 4 s with {@value #OPUS}); enable it where recall matters more than speed. A
+ * refused or cut-off response falls back to the original query alone; API and network failures throw
+ * {@link RewriteException}.
  *
  * <p>Thread-safe. Close it to release the HTTP client.
  */
 public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseable {
 
-    public static final String DEFAULT_MODEL = "claude-opus-5-5";
+    /** Fast and cheap; {@link #OPUS} rewrites somewhat better at about 1.6x the latency and 40x the price. */
+    public static final String DEFAULT_MODEL = "claude-haiku-5-5";
+    public static final String OPUS = "claude-opus-5-5";
 
     /** Models that accept the server-side {@code fallbacks: "default"} parameter. */
     private static final Set<String> FALLBACK_MODELS =
@@ -170,7 +173,7 @@ public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseabl
             return this;
         }
 
-        /** Claude model id (default {@value #DEFAULT_MODEL}). */
+        /** Claude model id (default {@value #DEFAULT_MODEL}; {@value #OPUS} for better rewrites). */
         public Builder model(String model) {
             this.model = Objects.requireNonNull(model, "model");
             return this;
