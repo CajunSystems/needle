@@ -12,9 +12,11 @@ import java.util.Objects;
  *                        request, which lets one {@code Needle} serve with-and-without comparisons
  * @param groupByDocument return at most one hit (the best chunk) per document, and retrieve deeper if
  *                        needed to find {@code topK} distinct documents (default false: chunk-level hits)
+ * @param rewrite         whether to apply the configured query rewriter (default true); false skips it for
+ *                        this request, as {@code rerank} does for the reranker
  */
 public record SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
-                            boolean rerank, boolean groupByDocument) {
+                            boolean rerank, boolean groupByDocument, boolean rewrite) {
 
     public SearchRequest {
         Objects.requireNonNull(query, "query");
@@ -25,9 +27,15 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
         filters = filters == null ? Map.of() : Map.copyOf(filters);
     }
 
-    /** Chunk-level request with the configured reranker applied. */
+    /** Chunk-level request with the configured rewriter and reranker applied. */
     public SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters) {
         this(query, topK, mode, filters, true, false);
+    }
+
+    /** Request with the configured query rewriter applied. */
+    public SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
+                         boolean rerank, boolean groupByDocument) {
+        this(query, topK, mode, filters, rerank, groupByDocument, true);
     }
 
     public static SearchRequest of(String query) {
@@ -35,22 +43,26 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
     }
 
     public SearchRequest withTopK(int k) {
-        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument);
+        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite);
     }
 
     public SearchRequest withMode(SearchMode m) {
-        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument);
+        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument, rewrite);
     }
 
     public SearchRequest withFilters(Map<String, String> f) {
-        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument);
+        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument, rewrite);
     }
 
     public SearchRequest withRerank(boolean r) {
-        return new SearchRequest(query, topK, mode, filters, r, groupByDocument);
+        return new SearchRequest(query, topK, mode, filters, r, groupByDocument, rewrite);
     }
 
     public SearchRequest withGroupByDocument(boolean g) {
-        return new SearchRequest(query, topK, mode, filters, rerank, g);
+        return new SearchRequest(query, topK, mode, filters, rerank, g, rewrite);
+    }
+
+    public SearchRequest withRewrite(boolean w) {
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, w);
     }
 }

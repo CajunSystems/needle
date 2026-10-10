@@ -10,6 +10,7 @@ import dev.needle.api.model.Trace;
 import dev.needle.api.spi.Chunker;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.Fuser;
+import dev.needle.api.spi.QueryRewriter;
 import dev.needle.api.spi.Reranker;
 import dev.needle.core.chunk.RecursiveChunker;
 import dev.needle.core.fusion.ReciprocalRankFusion;
@@ -46,6 +47,7 @@ public final class Needle implements Closeable {
     private final Embedder embedder;
     private final Fuser fuser;
     private final Reranker reranker;
+    private final QueryRewriter rewriter;
     private final boolean readOnly;
     private final int rerankDepth;
 
@@ -54,6 +56,7 @@ public final class Needle implements Closeable {
         this.chunker = b.chunker;
         this.fuser = b.fuser;
         this.reranker = b.reranker;
+        this.rewriter = b.rewriter;
         this.readOnly = b.readOnly;
         this.rerankDepth = b.rerankDepth;
         if (b.readOnly) {
@@ -147,16 +150,39 @@ public final class Needle implements Closeable {
         // Over-fetch so fusion and reranking have candidates beyond the final page.
         int pool = Math.max(Math.max(topK * 5, 50), rerankOn ? rerankDepth : 0);
 
-        float[] queryVector = null;
+        List<Trace.Stage> rewriteStage = new ArrayList<>(1);
+        List<String> queries = new ArrayList<>(List.of(request.query()));
+        String hypothetical = null;
+        if (request.rewrite() && rewriter != null) {
+            long t = System.nanoTime();
+            QueryRewriter.Rewrite rewrite = rewriter.rewrite(request.query());
+            for (String q : rewrite.queries()) {
+                if (queries.stream().noneMatch(q::equalsIgnoreCase)) {
+                    queries.add(q);
+                }
+            }
+            hypothetical = rewrite.hypotheticalAnswer();
+            rewriteStage.add(stage("rewrite", t, queries.size() - 1 + (hypothetical == null ? 0 : 1)));
+        }
+
+        // Query i is searched as "lexical" / "semantic" for the original and "lexical:rI" / "semantic:rI" for
+        // rewrite I; the hypothetical answer as "semantic:hyde". Hit.stageRanks then shows which ones found a hit.
+        Map<String, float[]> vectors = new LinkedHashMap<>();
         long embedNanos = 0;
         if (mode != SearchMode.LEXICAL) {
             long t = System.nanoTime();
-            queryVector = embedder.embedQuery(request.query());
+            for (int i = 0; i < queries.size(); i++) {
+                vectors.put(listName("semantic", i), embedder.embedQuery(queries.get(i)));
+            }
+            if (hypothetical != null) {
+                vectors.put("semantic:hyde", embedder.embedDocuments(List.of(hypothetical)).get(0));
+            }
             embedNanos = System.nanoTime() - t;
-            if (queryVector.length != index.vectorDimensions()) {
+            int dims = vectors.get("semantic").length;
+            if (dims != index.vectorDimensions()) {
                 // Most often: query used a different embedder/--embed-dims than indexing did.
                 throw new IllegalStateException("Index was built with " + index.vectorDimensions()
-                        + "-dimensional vectors but the configured embedder produces " + queryVector.length
+                        + "-dimensional vectors but the configured embedder produces " + dims
                         + ". Use the same embedder as when indexing, or re-index into a fresh directory.");
             }
         }
@@ -165,20 +191,22 @@ public final class Needle implements Closeable {
         List<Hit> candidates;
         int previousCandidates = -1;
         while (true) {
-            stages = new ArrayList<>();
+            stages = new ArrayList<>(rewriteStage);
             Map<String, List<Hit>> lists = new LinkedHashMap<>();
             if (mode != SearchMode.SEMANTIC) {
-                long t = System.nanoTime();
-                List<Hit> hits = index.searchLexical(request.query(), pool, request.filters());
-                lists.put("lexical", hits);
-                stages.add(stage("lexical", t, hits.size()));
+                for (int i = 0; i < queries.size(); i++) {
+                    long t = System.nanoTime();
+                    List<Hit> hits = index.searchLexical(queries.get(i), pool, request.filters());
+                    lists.put(listName("lexical", i), hits);
+                    stages.add(stage(listName("lexical", i), t, hits.size()));
+                }
             }
-            if (mode != SearchMode.LEXICAL) {
+            for (Map.Entry<String, float[]> vector : vectors.entrySet()) {
                 long t = System.nanoTime() - embedNanos; // the (one-off) query embedding counts as semantic time
                 embedNanos = 0;
-                List<Hit> hits = index.searchVector(queryVector, pool, request.filters());
-                lists.put("semantic", hits);
-                stages.add(stage("semantic", t, hits.size()));
+                List<Hit> hits = index.searchVector(vector.getValue(), pool, request.filters());
+                lists.put(vector.getKey(), hits);
+                stages.add(stage(vector.getKey(), t, hits.size()));
             }
 
             long t = System.nanoTime();
@@ -209,6 +237,10 @@ public final class Needle implements Closeable {
         stages.add(stage("rerank", t, ranked.size()));
 
         return new SearchResult(ranked, new Trace(stages));
+    }
+
+    private static String listName(String retriever, int queryIndex) {
+        return queryIndex == 0 ? retriever : retriever + ":r" + queryIndex;
     }
 
     /** Keeps the first (best-ranked) hit of each document, preserving order. */
@@ -257,6 +289,7 @@ public final class Needle implements Closeable {
         private Chunker chunker = new RecursiveChunker();
         private Fuser fuser = new ReciprocalRankFusion();
         private Reranker reranker = Reranker.noop();
+        private QueryRewriter rewriter;
         private boolean readOnly;
         private int rerankDepth = 50;
 
@@ -305,6 +338,16 @@ public final class Needle implements Closeable {
 
         public Builder reranker(Reranker reranker) {
             this.reranker = reranker;
+            return this;
+        }
+
+        /**
+         * Rewrites each query into extra queries before retrieval (default: none). The original query is
+         * always searched too, every extra query adds its own lexical and semantic lists to fusion, and
+         * the reranker scores against the original query. Costs one rewriter call per search.
+         */
+        public Builder queryRewriter(QueryRewriter rewriter) {
+            this.rewriter = rewriter;
             return this;
         }
 

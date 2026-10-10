@@ -1,7 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1 implemented; M2 in progress (see [Milestone status](#milestone-status)). Everything after
-M2 is a proposal.
+**Status:** M1 and M2 implemented (see [Milestone status](#milestone-status)). Everything after M2 is a
+proposal.
 
 ## 1. Goal
 
@@ -95,7 +95,31 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
 rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker - *done*; (4a) structure-aware
-chunking - *done*; (4b) Tika parsing - *done*; (4c) query rewriting.
+chunking - *done*; (4b) Tika parsing - *done*; (4c) query rewriting - *done*.
+
+Notes from (4c):
+
+- **`QueryRewriter` is an SPI in `needle-api`**: a rewrite is a list of extra queries plus an optional
+  hypothetical answer. `Needle` searches the original and every rewrite with each retriever and fuses all
+  lists with the same RRF, unweighted (as in RAG-Fusion); the reranker scores against the original query.
+  The hypothetical answer is embedded with `embedDocuments`, so asymmetric embedders treat it as a passage.
+- **The Claude implementation is its own module, `needle-anthropic`**, on the official Java SDK (Kotlin
+  stdlib and OkHttp come with it, so it stays out of the core). Structured output fixes the response shape;
+  `fallbacks: "default"` lets the API re-run a request a safety classifier declines on another model.
+  Default model `claude-opus-5-5` at low effort.
+- **Failures:** a refused or truncated response means "no rewrite" and the search goes on; an API or
+  network error fails the search, like a reranker error, rather than silently degrading.
+- **Off by default, and it stays off.** It works, but it costs one API call (3-5 s with the default
+  model) per query, against the "fast path first" principle. It fits the M4 `deep` mode; a faster model
+  should be measured before it is offered for interactive search.
+- **Measured (small, self-labelled, and Claude knows uv):** uv docs, 35 queries, ONNX embedder. HYBRID
+  nDCG@10 0.828 -> 0.970 (paired bootstrap 95% CI [+0.065, +0.220]; Bonferroni over nine comparisons
+  [+0.038, +0.254]), MRR@10 0.837 -> 0.986 ([+0.050, +0.250]), recall@5 0.929 -> 0.981 ([+0.000, +0.124]);
+  17 queries better, 3 worse on nDCG@10. LEXICAL and SEMANTIC gain similarly. Without the hypothetical
+  answer HYBRID nDCG@10 is 0.935 ([+0.036, +0.179] over the baseline), so most of the gain comes from the
+  rewritten queries (the two runs used separate API calls, so the split is approximate). Rewriting took
+  3.9 s per query on average (2.9 s without the hypothetical answer). Claude's prior knowledge of uv
+  likely helps, the hypothetical answer most of all; a corpus it has not seen is needed to size that.
 
 Notes from (4b):
 

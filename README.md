@@ -33,7 +33,7 @@ the retrievers; every result carries its rank per retriever and the result has a
 `Needle.builder().readOnly(true)` opens an existing index for searching only (no write lock, no commits).
 
 Swap any stage by implementing an interface from `dev.needle.api.spi`
-(`Chunker`, `Embedder`, `Fuser`, `Reranker`, `DocumentSource`) and passing it to the builder.
+(`Chunker`, `Embedder`, `Fuser`, `Reranker`, `QueryRewriter`, `DocumentSource`) and passing it to the builder.
 
 ## CLI
 
@@ -235,6 +235,42 @@ a different request shape and is not supported (Cohere, Jina and vLLM are).
 Per request, `SearchRequest.withRerank(false)` skips the reranker, and `withGroupByDocument(true)` returns
 one hit (the best chunk) per document, retrieving deeper when long documents would otherwise fill the page.
 
+## Query rewriting
+
+A query rewriter turns each query into a few more before searching: the words the documents are likely to
+use, abbreviations spelled out, a compound question split in two. It also writes a short hypothetical
+answer, which is searched as if it were a document (HyDE). Every rewrite adds its own lexical and semantic
+lists to fusion, the original query is always searched too, and the reranker still scores against the
+original. `needle-anthropic` does this with Claude:
+
+```bash
+export ANTHROPIC_API_KEY=...
+needle query "pin the python version" --embedder onnx --rewriter anthropic \
+       --rewrite-corpus "the documentation of uv, a Python package manager" --explain
+```
+
+```java
+try (AnthropicQueryRewriter rewriter = AnthropicQueryRewriter.builder()   // claude-opus-5-5, low effort
+        .corpus("the documentation of uv, a Python package manager")      // optional, helps vocabulary
+        .build()) {
+    Needle needle = Needle.builder().indexDir(dir).embedder(embedder).queryRewriter(rewriter).build();
+}
+```
+
+It costs one API call per search, **about 3-5 s with the default model**, so it suits research-style
+search rather than search-as-you-type; `--rewrite-model` picks another Claude model. `--rewrite-queries`
+caps the extra queries (default 3) and `--no-rewrite-hyde` drops the hypothetical answer. If a request is
+refused or cut off, the search uses the original query alone; API and network errors fail the search.
+`--explain` prints the rewrites, and `Hit.stageRanks` names the list that found each hit (`lexical:r2`,
+`semantic:hyde`, ...).
+
+On the uv docs set (35 queries, see `docs/eval/`), HYBRID nDCG@10 went from 0.828 to 0.970 (paired
+bootstrap 95% CI for the difference [+0.065, +0.220]) and MRR@10 from 0.837 to 0.986. Claude knows uv well,
+so expect less on documents it has never seen. `needle eval ... --rewriter anthropic` reports every mode
+with and without rewriting (`HYBRID`, `HYBRID+rewrite`) on your own queries; it rewrites each query once
+and reports that time separately from search latency. `SearchRequest.withRewrite(false)` skips the
+rewriter for one request.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),
@@ -263,8 +299,8 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 `needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, chunkers, `Needle` facade) ·
 `needle-ingest` (sources, HTML conversion, the `FileParser` hook) · `needle-embed` (embedders, remote
 reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
-native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-eval` (metrics and
-evaluator) · `needle-cli`.
+native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-anthropic` (query
+rewriting with Claude; optional, needs an API key) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits
 

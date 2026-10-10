@@ -10,7 +10,10 @@ import dev.needle.api.model.Hit;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
+import dev.needle.api.model.Trace;
+import dev.needle.api.spi.QueryRewriter;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -366,6 +369,84 @@ class NeedleTest {
     @Test
     void rerankDepthMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> Needle.builder().rerankDepth(0));
+    }
+
+    // ---- query rewriting ----
+
+    @Test
+    void rewrittenQueriesFindWhatTheOriginalMisses() {
+        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of("automobile"), null);
+        try (Needle n = Needle.builder().queryRewriter(rewriter).build()) {
+            n.indexAll(CORPUS);
+            SearchRequest auto = SearchRequest.of("auto").withMode(SearchMode.LEXICAL);
+
+            assertTrue(n.search(auto.withRewrite(false)).hits().isEmpty(), "BM25 alone has no match for 'auto'");
+            SearchResult r = n.search(auto);
+            assertEquals("cars", docIds(r).get(0));
+            assertEquals(Map.of("lexical:r1", 1), r.hits().get(0).stageRanks());
+            assertEquals(List.of("rewrite", "lexical", "lexical:r1", "fusion", "rerank"),
+                    r.trace().stages().stream().map(Trace.Stage::name).toList());
+        }
+    }
+
+    @Test
+    void theHypotheticalAnswerIsSearchedSemanticallyAsADocument() {
+        List<String> embeddedAsDocuments = new ArrayList<>();
+        ConceptEmbedder embedder = new ConceptEmbedder() {
+            @Override
+            public List<float[]> embedDocuments(List<String> texts) {
+                embeddedAsDocuments.addAll(texts);
+                return super.embedDocuments(texts);
+            }
+        };
+        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of(), "A kitten likes to sleep.");
+        try (Needle n = Needle.builder().embedder(embedder).queryRewriter(rewriter).build()) {
+            n.indexAll(CORPUS);
+            embeddedAsDocuments.clear();
+
+            SearchResult r = n.search(SearchRequest.of("what do young ones do all day").withMode(SearchMode.SEMANTIC));
+
+            assertEquals(List.of("A kitten likes to sleep."), embeddedAsDocuments);
+            Hit cats = r.hits().stream().filter(h -> h.chunk().docId().equals("cats")).findFirst().orElseThrow();
+            assertEquals(1, cats.stageRanks().get("semantic:hyde"));
+        }
+    }
+
+    @Test
+    void rewritesThatRepeatTheQueryAreDroppedAndTheRerankerSeesTheOriginal() {
+        List<String> rerankedFor = new ArrayList<>();
+        dev.needle.api.spi.Reranker spy = (query, candidates, limit) -> {
+            rerankedFor.add(query);
+            return candidates.subList(0, Math.min(limit, candidates.size()));
+        };
+        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of("CAR", "car", "automobile"), null);
+        try (Needle n = Needle.builder().queryRewriter(rewriter).reranker(spy).build()) {
+            n.indexAll(CORPUS);
+
+            SearchResult r = n.search(SearchRequest.of("car").withMode(SearchMode.LEXICAL));
+
+            assertEquals(List.of("rewrite", "lexical", "lexical:r1", "fusion", "rerank"),
+                    r.trace().stages().stream().map(Trace.Stage::name).toList());
+            assertEquals(1, r.trace().stages().get(0).resultCount(), "one new query");
+            assertEquals(List.of("car"), rerankedFor);
+        }
+    }
+
+    @Test
+    void withRewriteFalseTheRewriterIsNotCalled() {
+        int[] calls = {0};
+        QueryRewriter counting = q -> {
+            calls[0]++;
+            return QueryRewriter.Rewrite.NONE;
+        };
+        try (Needle n = Needle.builder().queryRewriter(counting).build()) {
+            n.indexAll(CORPUS);
+            SearchResult r = n.search(SearchRequest.of("car").withMode(SearchMode.LEXICAL).withRewrite(false));
+            assertEquals(0, calls[0]);
+            assertFalse(r.trace().stages().stream().anyMatch(s -> s.name().equals("rewrite")));
+            n.search(SearchRequest.of("car").withMode(SearchMode.LEXICAL));
+            assertEquals(1, calls[0]);
+        }
     }
 
     private static List<String> fileNames(Path dir) throws java.io.IOException {

@@ -32,6 +32,10 @@
       <groupId>dev.needle</groupId>
       <artifactId>needle-tika</artifactId>
     </dependency>
+    <dependency>
+      <groupId>dev.needle</groupId>
+      <artifactId>needle-anthropic</artifactId>
+    </dependency>
     <!-- Tika and POI log through SLF4J and Log4j; a CLI wants neither their output nor the warnings both
          print when no backend is bound. Library users bring their own logging. -->
     <dependency>
