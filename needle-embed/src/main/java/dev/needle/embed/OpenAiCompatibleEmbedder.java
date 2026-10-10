@@ -53,6 +53,17 @@ public final class OpenAiCompatibleEmbedder implements Embedder {
         return dimensions;
     }
 
+    /**
+     * The model name, requested size and prefixes. The server URL is left out, so moving the same model to
+     * another host keeps the index usable.
+     */
+    @Override
+    public String fingerprint() {
+        return "openai-compatible:" + model + (requestedDimensions == null ? "" : ":" + requestedDimensions)
+                + (queryPrefix.isEmpty() && documentPrefix.isEmpty() ? ""
+                        : ":q=" + queryPrefix + ":d=" + documentPrefix);
+    }
+
     @Override
     public float[] embedQuery(String query) {
         return request(List.of(queryPrefix + query)).get(0);

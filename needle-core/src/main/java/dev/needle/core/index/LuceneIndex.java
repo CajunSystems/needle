@@ -61,6 +61,7 @@ public final class LuceneIndex implements Closeable {
     private static final String F_VECTOR = "vector";
     private static final String META_PREFIX = "m.";
     private static final String COMMIT_DIMS = "needle.vectorDims";
+    private static final String COMMIT_EMBEDDER = "needle.embedder";
     private static final int MAX_QUERY_TERMS = 64;
 
     private final Directory directory;
@@ -68,6 +69,7 @@ public final class LuceneIndex implements Closeable {
     private final IndexWriter writer; // null when opened read-only
     private final SearcherManager searchers;
     private final int vectorDims;
+    private final String embedderFingerprint;
 
     /**
      * Opens (or creates) a writable index.
@@ -76,23 +78,37 @@ public final class LuceneIndex implements Closeable {
      * @param vectorDims embedding dimensionality, or 0 for a lexical-only index
      */
     public LuceneIndex(Path path, int vectorDims) {
-        this(path, vectorDims, new StandardAnalyzer());
+        this(path, vectorDims, (String) null);
+    }
+
+    /**
+     * @param embedderFingerprint {@link dev.needle.api.spi.Embedder#fingerprint()} of the embedder writing
+     *                            vectors, or null if unknown; recorded in a new index and checked against an
+     *                            existing one
+     */
+    public LuceneIndex(Path path, int vectorDims, String embedderFingerprint) {
+        this(path, vectorDims, embedderFingerprint, new StandardAnalyzer());
     }
 
     public LuceneIndex(Path path, int vectorDims, Analyzer analyzer) {
+        this(path, vectorDims, null, analyzer);
+    }
+
+    public LuceneIndex(Path path, int vectorDims, String embedderFingerprint, Analyzer analyzer) {
         if (vectorDims < 0 || vectorDims > MAX_VECTOR_DIMENSIONS) {
             throw new IllegalArgumentException("vector dimensions must be in [0, " + MAX_VECTOR_DIMENSIONS
                     + "] (Lucene HNSW limit); use a smaller embedding size, got " + vectorDims);
         }
         this.vectorDims = vectorDims;
         this.analyzer = analyzer;
+        String recorded = null;
         Directory dir = null;
         IndexWriter w = null;
         SearcherManager sm = null;
         try {
             dir = path == null ? new ByteBuffersDirectory() : FSDirectory.open(path);
             w = new IndexWriter(dir, new IndexWriterConfig(analyzer));
-            checkDimensions(w);
+            recorded = checkEmbedder(w, embedderFingerprint);
             sm = new SearcherManager(w, null);
         } catch (IOException e) {
             // Release write.lock so the caller can retry (e.g. after fixing a dimension mismatch).
@@ -105,13 +121,16 @@ public final class LuceneIndex implements Closeable {
         this.directory = dir;
         this.writer = w;
         this.searchers = sm;
+        this.embedderFingerprint = recorded;
     }
 
-    private LuceneIndex(Directory directory, SearcherManager searchers, int vectorDims, Analyzer analyzer) {
+    private LuceneIndex(Directory directory, SearcherManager searchers, int vectorDims, String embedderFingerprint,
+            Analyzer analyzer) {
         this.directory = directory;
         this.writer = null;
         this.searchers = searchers;
         this.vectorDims = vectorDims;
+        this.embedderFingerprint = embedderFingerprint;
         this.analyzer = analyzer;
     }
 
@@ -129,17 +148,24 @@ public final class LuceneIndex implements Closeable {
                 throw new IllegalStateException("No index found at " + path);
             }
             reader = DirectoryReader.open(dir);
-            String dims = reader.getIndexCommit().getUserData().get(COMMIT_DIMS);
+            Map<String, String> commit = reader.getIndexCommit().getUserData();
+            String dims = commit.get(COMMIT_DIMS);
             SearcherManager sm = new SearcherManager(reader, null);
-            return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), new StandardAnalyzer());
+            return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), commit.get(COMMIT_EMBEDDER),
+                    new StandardAnalyzer());
         } catch (IOException e) {
             IOUtils.closeWhileHandlingException(reader, dir);
             throw new UncheckedIOException(e);
         }
     }
 
-    /** Records the vector size in the commit, and rejects an index built with a different size. */
-    private void checkDimensions(IndexWriter w) {
+    /**
+     * Records the vector size and embedder in a new index, and rejects an existing index built with a different
+     * size or embedder.
+     *
+     * @return the embedder fingerprint the index holds (null if unknown)
+     */
+    private String checkEmbedder(IndexWriter w, String fingerprint) {
         Map<String, String> commitData = new HashMap<>();
         for (Map.Entry<String, String> e : w.getLiveCommitData()) {
             commitData.put(e.getKey(), e.getValue());
@@ -147,12 +173,30 @@ public final class LuceneIndex implements Closeable {
         String existing = commitData.get(COMMIT_DIMS);
         if (existing == null) {
             commitData.put(COMMIT_DIMS, Integer.toString(vectorDims));
+            if (vectorDims > 0 && fingerprint != null) {
+                commitData.put(COMMIT_EMBEDDER, fingerprint);
+            }
             w.setLiveCommitData(commitData.entrySet());
-        } else if (Integer.parseInt(existing) != vectorDims) {
+            return vectorDims > 0 ? fingerprint : null;
+        }
+        if (Integer.parseInt(existing) != vectorDims) {
             throw new IllegalStateException("Index was built with " + existing + "-dimensional vectors but the "
                     + "configured embedder produces " + vectorDims + ". Re-index into a fresh directory.");
         }
-        // Matching dimensions: write nothing, so merely opening an index never creates a new commit.
+        String recorded = commitData.get(COMMIT_EMBEDDER);
+        checkFingerprint(recorded, fingerprint);
+        // Matching: write nothing, so merely opening an index never creates a new commit. An index from before
+        // fingerprints were recorded stays unchecked: recording one now could bless the wrong embedder.
+        return recorded;
+    }
+
+    /** Rejects an embedder whose vectors are not comparable with the index's; unknown on either side passes. */
+    public static void checkFingerprint(String indexed, String configured) {
+        if (indexed != null && configured != null && !indexed.equals(configured)) {
+            throw new IllegalStateException("Index was built with embedder " + indexed + " but the configured "
+                    + "embedder is " + configured + "; their vectors are not comparable. Use the same embedder "
+                    + "(model, size and prefixes) as when indexing, or re-index into a fresh directory.");
+        }
     }
 
     private IndexWriter requireWriter() {
@@ -165,6 +209,11 @@ public final class LuceneIndex implements Closeable {
     /** Vector size this index was built with; 0 for a lexical-only index. */
     public int vectorDimensions() {
         return vectorDims;
+    }
+
+    /** Fingerprint of the embedder that built the vectors; null if unknown or lexical-only. */
+    public String embedderFingerprint() {
+        return embedderFingerprint;
     }
 
     public boolean hasVectors() {

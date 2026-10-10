@@ -72,8 +72,23 @@ class MainTest {
             System.setErr(originalErr);
         }
         String msg = err.toString();
-        assertTrue(msg.contains("built with 128-dimensional") && msg.contains("produces 256"), msg);
+        // Caught when the index opens: the fingerprint names the size, so no query-time size check is reached.
+        assertTrue(msg.contains("embedder hashing:v1:128 but the configured embedder is hashing:v1:256"), msg);
         assertTrue(!msg.contains("\tat "), "no stack trace expected: " + msg);
+    }
+
+    @Test
+    void queryingWithAnotherEmbeddingModelOfTheSameSizeFailsClearly(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String index = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", index); // hashing embedder, 256 dimensions
+
+        // Same size, different model: rejected when the index opens, before any embedding request.
+        String err = runForStderr(2, "query", "alpha", "-i", index, "--embedder", "openai",
+                "--embed-url", "http://127.0.0.1:1/v1", "--embed-model", "some-model", "--embed-dims", "256");
+        assertTrue(err.contains("embedder hashing:v1:256 but the configured embedder is openai-compatible:some-model:256"),
+                err);
     }
 
     @Test

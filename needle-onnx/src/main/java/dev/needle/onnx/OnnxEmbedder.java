@@ -54,6 +54,11 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
     }
 
     @Override
+    public String fingerprint() {
+        return "onnx:" + model.id() + "@" + model.revision();
+    }
+
+    @Override
     public float[] embedQuery(String query) {
         return infer(List.of(model.queryPrefix() + query)).get(0);
     }

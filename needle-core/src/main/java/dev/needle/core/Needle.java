@@ -65,8 +65,17 @@ public final class Needle implements Closeable {
             }
             // Dimensions come from the index itself, so no embedder.dimensions() call (which may be a paid probe).
             this.index = LuceneIndex.openReadOnly(b.indexDir);
+            if (embedder != null && index.hasVectors()) {
+                try {
+                    LuceneIndex.checkFingerprint(index.embedderFingerprint(), embedder.fingerprint());
+                } catch (IllegalStateException e) {
+                    index.close();
+                    throw e;
+                }
+            }
         } else {
-            this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions());
+            this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions(),
+                    embedder == null ? null : embedder.fingerprint());
         }
     }
 
