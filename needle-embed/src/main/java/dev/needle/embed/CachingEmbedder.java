@@ -31,6 +31,11 @@ public final class CachingEmbedder implements Embedder {
     }
 
     @Override
+    public String fingerprint() {
+        return delegate.fingerprint();
+    }
+
+    @Override
     public float[] embedQuery(String query) {
         float[] cached;
         synchronized (cache) {

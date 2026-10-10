@@ -129,4 +129,19 @@ class OpenAiCompatibleEmbedderTest {
                 () -> embedder().build().embedDocuments(List.of("a", "b")));
         assertTrue(e.getMessage().contains("Duplicate"), e.getMessage());
     }
+
+    @Test
+    void fingerprintCoversModelAndPrefixesButNotSizeOrHost() {
+        java.util.function.Function<OpenAiCompatibleEmbedder.Builder, String> fp = b -> b.build().fingerprint();
+        java.util.function.Supplier<OpenAiCompatibleEmbedder.Builder> base =
+                () -> OpenAiCompatibleEmbedder.builder().baseUrl("http://a.example/v1").model("m");
+
+        org.junit.jupiter.api.Assertions.assertEquals("openai-compatible:m", fp.apply(base.get()));
+        org.junit.jupiter.api.Assertions.assertEquals(fp.apply(base.get()), fp.apply(base.get().dimensions(256)),
+                "the index checks the size itself; requested and native sizes give the same vectors");
+        org.junit.jupiter.api.Assertions.assertEquals("openai-compatible:m:q=query: :d=passage: ",
+                fp.apply(base.get().queryPrefix("query: ").documentPrefix("passage: ")));
+        org.junit.jupiter.api.Assertions.assertEquals(fp.apply(base.get()),
+                fp.apply(base.get().baseUrl("http://b.example:11434/v1")), "another host, same vectors");
+    }
 }
