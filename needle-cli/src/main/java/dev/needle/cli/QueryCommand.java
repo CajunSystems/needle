@@ -69,8 +69,8 @@ final class QueryCommand implements Callable<Integer> {
         Embedder embedder = options.build();
         QueryRewriter built = rewriter.build();
         List<QueryRewriter.Rewrite> rewrites = new ArrayList<>(1);
-        QueryRewriter recording = built == null ? null : q -> {
-            QueryRewriter.Rewrite r = built.rewrite(q);
+        QueryRewriter recording = built == null ? null : (q, answer) -> {
+            QueryRewriter.Rewrite r = built.rewrite(q, answer);
             rewrites.add(r);
             return r;
         };

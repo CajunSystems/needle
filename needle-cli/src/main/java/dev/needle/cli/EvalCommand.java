@@ -120,7 +120,9 @@ final class EvalCommand implements Callable<Integer> {
                 // Rewrite every query once up front: every mode and pass then searches the same rewrite, and
                 // the API call stays out of the per-mode latency (it is reported here instead).
                 long start = System.nanoTime();
-                queries.forEach(q -> rewrites.rewrite(q.query()));
+                // Needle asks for a hypothetical answer only when the mode searches semantically.
+                toRun.stream().map(m -> m != SearchMode.LEXICAL).distinct()
+                        .forEach(answer -> queries.forEach(q -> rewrites.rewrite(q.query(), answer)));
                 notes.add(String.format("query rewriting (excluded from latency): %.1f ms/query avg",
                         (System.nanoTime() - start) / 1e6 / queries.size()));
             }

@@ -66,7 +66,7 @@ class NeedleTest {
 
             Hit errors = r.hits().stream().filter(h -> h.chunk().docId().equals("errors")).findFirst().orElseThrow();
             assertTrue(errors.stageRanks().containsKey("lexical"));
-            assertEquals(List.of("lexical", "semantic", "fusion", "rerank"),
+            assertEquals(List.of("embed", "lexical", "semantic", "fusion", "rerank"),
                     r.trace().stages().stream().map(s -> s.name()).toList());
         }
     }
@@ -375,7 +375,7 @@ class NeedleTest {
 
     @Test
     void rewrittenQueriesFindWhatTheOriginalMisses() {
-        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of("automobile"), null);
+        QueryRewriter rewriter = (q, answer) -> new QueryRewriter.Rewrite(List.of("automobile"), null);
         try (Needle n = Needle.builder().queryRewriter(rewriter).build()) {
             n.indexAll(CORPUS);
             SearchRequest auto = SearchRequest.of("auto").withMode(SearchMode.LEXICAL);
@@ -399,7 +399,7 @@ class NeedleTest {
                 return super.embedDocuments(texts);
             }
         };
-        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of(), "A kitten likes to sleep.");
+        QueryRewriter rewriter = (q, answer) -> new QueryRewriter.Rewrite(List.of(), "A kitten likes to sleep.");
         try (Needle n = Needle.builder().embedder(embedder).queryRewriter(rewriter).build()) {
             n.indexAll(CORPUS);
             embeddedAsDocuments.clear();
@@ -419,7 +419,7 @@ class NeedleTest {
             rerankedFor.add(query);
             return candidates.subList(0, Math.min(limit, candidates.size()));
         };
-        QueryRewriter rewriter = q -> new QueryRewriter.Rewrite(List.of("CAR", "car", "automobile"), null);
+        QueryRewriter rewriter = (q, answer) -> new QueryRewriter.Rewrite(List.of("CAR", "car", "automobile"), null);
         try (Needle n = Needle.builder().queryRewriter(rewriter).reranker(spy).build()) {
             n.indexAll(CORPUS);
 
@@ -433,9 +433,31 @@ class NeedleTest {
     }
 
     @Test
+    void keywordSearchesDoNotAskForAHypotheticalAnswerAndEmbeddingHasItsOwnStage() {
+        List<Boolean> asked = new ArrayList<>();
+        QueryRewriter rewriter = (q, answer) -> {
+            asked.add(answer);
+            return new QueryRewriter.Rewrite(List.of("automobile"), "A car is a vehicle.");
+        };
+        try (Needle n = Needle.builder().embedder(new ConceptEmbedder()).queryRewriter(rewriter).build()) {
+            n.indexAll(CORPUS);
+
+            SearchResult lexical = n.search(SearchRequest.of("auto").withMode(SearchMode.LEXICAL));
+            assertEquals(1, lexical.trace().stages().get(0).resultCount(), "the unsearched answer is not counted");
+
+            SearchResult hybrid = n.search(SearchRequest.of("auto"));
+            assertEquals(List.of(false, true), asked);
+            assertEquals(List.of("rewrite", "embed", "lexical", "lexical:r1", "semantic", "semantic:r1",
+                            "semantic:hyde", "fusion", "rerank"),
+                    hybrid.trace().stages().stream().map(Trace.Stage::name).toList());
+            assertEquals(3, hybrid.trace().stages().get(1).resultCount(), "three texts embedded");
+        }
+    }
+
+    @Test
     void withRewriteFalseTheRewriterIsNotCalled() {
         int[] calls = {0};
-        QueryRewriter counting = q -> {
+        QueryRewriter counting = (q, answer) -> {
             calls[0]++;
             return QueryRewriter.Rewrite.NONE;
         };

@@ -14,6 +14,9 @@ public record Trace(List<Stage> stages) {
         return stages.stream().map(Stage::elapsed).reduce(Duration.ZERO, Duration::plus);
     }
 
-    /** @param name stage name, e.g. {@code lexical}, {@code semantic}, {@code fusion}, {@code rerank} */
+    /**
+     * @param name stage name, e.g. {@code rewrite}, {@code embed} (query embedding), {@code lexical},
+     *             {@code semantic}, {@code fusion}, {@code rerank}
+     */
     public record Stage(String name, Duration elapsed, int resultCount) {}
 }

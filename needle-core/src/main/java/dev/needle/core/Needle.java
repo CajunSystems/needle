@@ -150,25 +150,26 @@ public final class Needle implements Closeable {
         // Over-fetch so fusion and reranking have candidates beyond the final page.
         int pool = Math.max(Math.max(topK * 5, 50), rerankOn ? rerankDepth : 0);
 
-        List<Trace.Stage> rewriteStage = new ArrayList<>(1);
+        // Stages that run once, before retrieval (which may repeat when grouping by document).
+        List<Trace.Stage> before = new ArrayList<>(2);
         List<String> queries = new ArrayList<>(List.of(request.query()));
         String hypothetical = null;
         if (request.rewrite() && rewriter != null) {
             long t = System.nanoTime();
-            QueryRewriter.Rewrite rewrite = rewriter.rewrite(request.query());
+            // A hypothetical answer is only searched semantically, so keyword-only searches do not ask for one.
+            QueryRewriter.Rewrite rewrite = rewriter.rewrite(request.query(), mode != SearchMode.LEXICAL);
             for (String q : rewrite.queries()) {
                 if (queries.stream().noneMatch(q::equalsIgnoreCase)) {
                     queries.add(q);
                 }
             }
-            hypothetical = rewrite.hypotheticalAnswer();
-            rewriteStage.add(stage("rewrite", t, queries.size() - 1 + (hypothetical == null ? 0 : 1)));
+            hypothetical = mode == SearchMode.LEXICAL ? null : rewrite.hypotheticalAnswer();
+            before.add(stage("rewrite", t, queries.size() - 1 + (hypothetical == null ? 0 : 1)));
         }
 
         // Query i is searched as "lexical" / "semantic" for the original and "lexical:rI" / "semantic:rI" for
         // rewrite I; the hypothetical answer as "semantic:hyde". Hit.stageRanks then shows which ones found a hit.
         Map<String, float[]> vectors = new LinkedHashMap<>();
-        long embedNanos = 0;
         if (mode != SearchMode.LEXICAL) {
             long t = System.nanoTime();
             for (int i = 0; i < queries.size(); i++) {
@@ -177,7 +178,7 @@ public final class Needle implements Closeable {
             if (hypothetical != null) {
                 vectors.put("semantic:hyde", embedder.embedDocuments(List.of(hypothetical)).get(0));
             }
-            embedNanos = System.nanoTime() - t;
+            before.add(stage("embed", t, vectors.size()));
             int dims = vectors.get("semantic").length;
             if (dims != index.vectorDimensions()) {
                 // Most often: query used a different embedder/--embed-dims than indexing did.
@@ -191,7 +192,7 @@ public final class Needle implements Closeable {
         List<Hit> candidates;
         int previousCandidates = -1;
         while (true) {
-            stages = new ArrayList<>(rewriteStage);
+            stages = new ArrayList<>(before);
             Map<String, List<Hit>> lists = new LinkedHashMap<>();
             if (mode != SearchMode.SEMANTIC) {
                 for (int i = 0; i < queries.size(); i++) {
@@ -202,8 +203,7 @@ public final class Needle implements Closeable {
                 }
             }
             for (Map.Entry<String, float[]> vector : vectors.entrySet()) {
-                long t = System.nanoTime() - embedNanos; // the (one-off) query embedding counts as semantic time
-                embedNanos = 0;
+                long t = System.nanoTime();
                 List<Hit> hits = index.searchVector(vector.getValue(), pool, request.filters());
                 lists.put(vector.getKey(), hits);
                 stages.add(stage(vector.getKey(), t, hits.size()));

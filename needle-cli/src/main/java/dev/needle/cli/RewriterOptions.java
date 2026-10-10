@@ -34,6 +34,9 @@ final class RewriterOptions {
 
     private AnthropicQueryRewriter built;
 
+    /** Environment lookup; replaced in tests. */
+    java.util.function.Function<String, String> env = System::getenv;
+
     boolean enabled() {
         return kind != Kind.none;
     }
@@ -48,6 +51,10 @@ final class RewriterOptions {
         }
         if (maxQueries != null && maxQueries == 0 && noHyde) {
             throw new IllegalArgumentException("--rewrite-queries 0 with --no-rewrite-hyde leaves nothing to rewrite");
+        }
+        // Checked here, before an embedder download: without a key the API answers 401, which reads like a bad key.
+        if (kind == Kind.anthropic && !AnthropicQueryRewriter.hasEnvKey(env)) {
+            throw new IllegalArgumentException("--rewriter anthropic needs an API key: set ANTHROPIC_API_KEY");
         }
     }
 

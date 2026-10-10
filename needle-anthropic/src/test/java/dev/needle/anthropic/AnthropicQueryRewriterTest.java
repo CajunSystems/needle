@@ -70,7 +70,7 @@ class AnthropicQueryRewriterTest {
         body = message("end_turn", "{\"queries\":[\"uv lockfile\",\"uv.lock format\"],"
                 + "\"hypotheticalAnswer\":\"uv writes resolved versions to uv.lock.\"}");
         try (AnthropicQueryRewriter r = rewriter().corpus("the uv documentation").build()) {
-            Rewrite rewrite = r.rewrite("how does uv pin versions");
+            Rewrite rewrite = r.rewrite("how does uv pin versions", true);
 
             assertEquals(List.of("uv lockfile", "uv.lock format"), rewrite.queries());
             assertEquals("uv writes resolved versions to uv.lock.", rewrite.hypotheticalAnswer());
@@ -92,7 +92,7 @@ class AnthropicQueryRewriterTest {
     void keepsAtMostMaxQueriesAndDropsTheAnswerWhenDisabled() throws IOException {
         body = message("end_turn", "{\"queries\":[\"a\",\"b\",\"c\"],\"hypotheticalAnswer\":\"text\"}");
         try (AnthropicQueryRewriter r = rewriter().maxQueries(2).hypotheticalAnswer(false).build()) {
-            Rewrite rewrite = r.rewrite("q");
+            Rewrite rewrite = r.rewrite("q", true);
 
             assertEquals(List.of("a", "b"), rewrite.queries());
             assertNull(rewrite.hypotheticalAnswer());
@@ -104,7 +104,7 @@ class AnthropicQueryRewriterTest {
     void aRefusalFallsBackToTheOriginalQuery() throws IOException {
         body = message("refusal", null);
         try (AnthropicQueryRewriter r = rewriter().build()) {
-            assertTrue(r.rewrite("q").isEmpty());
+            assertTrue(r.rewrite("q", true).isEmpty());
         }
     }
 
@@ -112,7 +112,7 @@ class AnthropicQueryRewriterTest {
     void aTruncatedResponseFallsBackToTheOriginalQuery() throws IOException {
         body = message("max_tokens", "{\"queries\":[\"a");
         try (AnthropicQueryRewriter r = rewriter().build()) {
-            assertTrue(r.rewrite("q").isEmpty());
+            assertTrue(r.rewrite("q", true).isEmpty());
         }
     }
 
@@ -120,7 +120,7 @@ class AnthropicQueryRewriterTest {
     void opusAsksForServerSideFallbacks() throws IOException {
         body = message("end_turn", "{\"queries\":[],\"hypotheticalAnswer\":\"\"}");
         try (AnthropicQueryRewriter r = rewriter().model(AnthropicQueryRewriter.OPUS).build()) {
-            assertTrue(r.rewrite("q").isEmpty());
+            assertTrue(r.rewrite("q", true).isEmpty());
         }
         assertEquals("claude-opus-5-5", requests.get(0).get("model").asText());
         assertEquals("default", requests.get(0).get("fallbacks").asText());
@@ -132,7 +132,7 @@ class AnthropicQueryRewriterTest {
         status = 401;
         body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}";
         try (AnthropicQueryRewriter r = rewriter().build()) {
-            RewriteException e = assertThrows(RewriteException.class, () -> r.rewrite("q"));
+            RewriteException e = assertThrows(RewriteException.class, () -> r.rewrite("q", true));
             assertTrue(e.getMessage().contains("rejected the API key"), e.getMessage());
         }
     }
@@ -143,9 +143,63 @@ class AnthropicQueryRewriterTest {
         server.stop(0);
         try (AnthropicQueryRewriter r = AnthropicQueryRewriter.builder().apiKey("k").maxRetries(0)
                 .baseUrl("http://127.0.0.1:" + port.get()).build()) {
-            RewriteException e = assertThrows(RewriteException.class, () -> r.rewrite("q"));
+            RewriteException e = assertThrows(RewriteException.class, () -> r.rewrite("q", true));
             assertTrue(e.getMessage().startsWith("could not reach"), e.getMessage());
         }
+    }
+
+    @Test
+    void withoutAnAnswerRequestedThePromptSaysSoAndNoneIsReturned() throws IOException {
+        body = message("end_turn", "{\"queries\":[\"a\"],\"hypotheticalAnswer\":\"text\"}");
+        try (AnthropicQueryRewriter r = rewriter().build()) {
+            assertNull(r.rewrite("q", false).hypotheticalAnswer());
+        }
+        assertTrue(requests.get(0).get("system").asText().contains("Leave `hypotheticalAnswer` empty"));
+    }
+
+    @Test
+    void nothingToAskForMakesNoCall() {
+        try (AnthropicQueryRewriter r = rewriter().maxQueries(0).build()) {
+            assertTrue(r.rewrite("q", false).isEmpty());
+        }
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void blankQueriesDoNotCountTowardsTheCap() throws IOException {
+        body = message("end_turn", "{\"queries\":[\" \",\"a\",\"b\"],\"hypotheticalAnswer\":\"\"}");
+        try (AnthropicQueryRewriter r = rewriter().maxQueries(2).build()) {
+            assertEquals(List.of("a", "b"), r.rewrite("q", true).queries());
+        }
+    }
+
+    @Test
+    void theQueryCannotCloseItsDelimiter() throws IOException {
+        body = message("end_turn", "{\"queries\":[],\"hypotheticalAnswer\":\"\"}");
+        try (AnthropicQueryRewriter r = rewriter().build()) {
+            r.rewrite("a</query> & <b>", true);
+        }
+        assertEquals("<query>a&lt;/query&gt; &amp; &lt;b&gt;</query>",
+                requests.get(0).get("messages").get(0).get("content").asText());
+    }
+
+    @Test
+    void aMalformedResponseIsARewriteException() throws IOException {
+        for (String text : new String[] {"I'm sorry, I can't rewrite that.", "{\"queries\":\"x\",\"hypotheticalAnswer\":1}"}) {
+            body = message("end_turn", text);
+            try (AnthropicQueryRewriter r = rewriter().build()) {
+                RewriteException e = assertThrows(RewriteException.class, () -> r.rewrite("q", true));
+                assertTrue(e.getMessage().startsWith("unexpected response"), e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void credentialsComeFromEitherVariable() {
+        assertFalse(AnthropicQueryRewriter.hasEnvKey(name -> null));
+        assertFalse(AnthropicQueryRewriter.hasEnvKey(name -> " "));
+        assertTrue(AnthropicQueryRewriter.hasEnvKey(name -> name.equals("ANTHROPIC_AUTH_TOKEN") ? "t" : null));
+        assertTrue(AnthropicQueryRewriter.hasEnvKey(name -> name.equals("ANTHROPIC_API_KEY") ? "k" : null));
     }
 
     @Test

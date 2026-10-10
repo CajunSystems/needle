@@ -10,12 +10,16 @@ import java.util.Objects;
  */
 public interface QueryRewriter {
 
-    /** @return never null; {@link Rewrite#NONE} searches the original query only */
-    Rewrite rewrite(String query);
+    /**
+     * @param hypotheticalAnswer whether a hypothetical answer will be searched; false for keyword-only
+     *                           searches, where an implementation should not spend time writing one
+     * @return never null; {@link Rewrite#NONE} searches the original query only
+     */
+    Rewrite rewrite(String query, boolean hypotheticalAnswer);
 
     /** Searches the original query only. */
     static QueryRewriter none() {
-        return query -> Rewrite.NONE;
+        return (query, hypotheticalAnswer) -> Rewrite.NONE;
     }
 
     /**
