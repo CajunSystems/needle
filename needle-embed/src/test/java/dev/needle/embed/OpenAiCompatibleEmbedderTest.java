@@ -131,13 +131,14 @@ class OpenAiCompatibleEmbedderTest {
     }
 
     @Test
-    void fingerprintCoversModelSizeAndPrefixesButNotTheHost() {
+    void fingerprintCoversModelAndPrefixesButNotSizeOrHost() {
         java.util.function.Function<OpenAiCompatibleEmbedder.Builder, String> fp = b -> b.build().fingerprint();
         java.util.function.Supplier<OpenAiCompatibleEmbedder.Builder> base =
                 () -> OpenAiCompatibleEmbedder.builder().baseUrl("http://a.example/v1").model("m");
 
         org.junit.jupiter.api.Assertions.assertEquals("openai-compatible:m", fp.apply(base.get()));
-        org.junit.jupiter.api.Assertions.assertEquals("openai-compatible:m:256", fp.apply(base.get().dimensions(256)));
+        org.junit.jupiter.api.Assertions.assertEquals(fp.apply(base.get()), fp.apply(base.get().dimensions(256)),
+                "the index checks the size itself; requested and native sizes give the same vectors");
         org.junit.jupiter.api.Assertions.assertEquals("openai-compatible:m:q=query: :d=passage: ",
                 fp.apply(base.get().queryPrefix("query: ").documentPrefix("passage: ")));
         org.junit.jupiter.api.Assertions.assertEquals(fp.apply(base.get()),

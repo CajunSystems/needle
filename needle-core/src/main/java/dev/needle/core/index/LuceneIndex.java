@@ -78,7 +78,7 @@ public final class LuceneIndex implements Closeable {
      * @param vectorDims embedding dimensionality, or 0 for a lexical-only index
      */
     public LuceneIndex(Path path, int vectorDims) {
-        this(path, vectorDims, (String) null);
+        this(path, vectorDims, null, new StandardAnalyzer());
     }
 
     /**
@@ -94,7 +94,7 @@ public final class LuceneIndex implements Closeable {
         this(path, vectorDims, null, analyzer);
     }
 
-    public LuceneIndex(Path path, int vectorDims, String embedderFingerprint, Analyzer analyzer) {
+    private LuceneIndex(Path path, int vectorDims, String embedderFingerprint, Analyzer analyzer) {
         if (vectorDims < 0 || vectorDims > MAX_VECTOR_DIMENSIONS) {
             throw new IllegalArgumentException("vector dimensions must be in [0, " + MAX_VECTOR_DIMENSIONS
                     + "] (Lucene HNSW limit); use a smaller embedding size, got " + vectorDims);
@@ -139,6 +139,49 @@ public final class LuceneIndex implements Closeable {
      * vector dimensionality from the index, so any number of readers can run alongside one writer.
      */
     public static LuceneIndex openReadOnly(Path path) {
+        return openReadOnly(path, null);
+    }
+
+    /**
+     * Opens an existing index for searching only, and rejects an embedder that does not match the one the
+     * vectors were built with (see {@link #checkFingerprint}).
+     *
+     * @param embedderFingerprint the fingerprint of the embedder that will embed queries, or null if none
+     */
+    public static LuceneIndex openReadOnly(Path path, String embedderFingerprint) {
+        LuceneIndex index = openReadOnlyUnchecked(path);
+        if (index.hasVectors()) {
+            try {
+                checkFingerprint(index.embedderFingerprint(), embedderFingerprint);
+            } catch (IllegalStateException e) {
+                index.close();
+                throw e;
+            }
+        }
+        return index;
+    }
+
+    /**
+     * The embedder fingerprint recorded in the index at {@code path}, or null if there is no index, it has
+     * none, or it is lexical-only. Takes no lock, so it can run before a writer opens the index.
+     */
+    public static String recordedFingerprint(Path path) {
+        if (path == null) {
+            return null;
+        }
+        try (Directory dir = FSDirectory.open(path)) {
+            if (!DirectoryReader.indexExists(dir)) {
+                return null;
+            }
+            try (DirectoryReader reader = DirectoryReader.open(dir)) {
+                return reader.getIndexCommit().getUserData().get(COMMIT_EMBEDDER);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static LuceneIndex openReadOnlyUnchecked(Path path) {
         Directory dir = null;
         DirectoryReader reader = null;
         try {

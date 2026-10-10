@@ -2,6 +2,7 @@ package dev.needle.onnx;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -57,6 +58,15 @@ class OnnxEmbedderTest {
 
     private static double length(float[] v) {
         return Math.sqrt(cosine(v, v));
+    }
+
+    @Test
+    void fingerprintCoversEverySettingThatChangesTheVectors() {
+        assertEquals("onnx:bge-small-en-v1.5@" + MODEL.revision() + ":cls:lower=true:q="
+                + MODEL.queryPrefix() + ":max=" + MODEL.maxTokens(), embedder.fingerprint());
+        try (OnnxEmbedder shorter = OnnxEmbedder.builder().model(MODEL).maxTokens(128).build()) {
+            assertNotEquals(embedder.fingerprint(), shorter.fingerprint(), "a lower token limit truncates documents");
+        }
     }
 
     @Test

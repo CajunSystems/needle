@@ -87,8 +87,23 @@ class MainTest {
         // Same size, different model: rejected when the index opens, before any embedding request.
         String err = runForStderr(2, "query", "alpha", "-i", index, "--embedder", "openai",
                 "--embed-url", "http://127.0.0.1:1/v1", "--embed-model", "some-model", "--embed-dims", "256");
-        assertTrue(err.contains("embedder hashing:v1:256 but the configured embedder is openai-compatible:some-model:256"),
+        assertTrue(err.contains("embedder hashing:v1:256 but the configured embedder is openai-compatible:some-model"),
                 err);
+    }
+
+    @Test
+    void anIndexFromBeforeFingerprintsKeepsTheSizeCheckAndWarnsWhenWrittenTo(@TempDir Path tmp) throws Exception {
+        Path index = tmp.resolve("idx");
+        // An index as the previous release wrote it: vector size recorded, no embedder fingerprint.
+        new dev.needle.core.index.LuceneIndex(index, 128).close();
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "hello world");
+
+        String warning = runForStderr(0, "index", docs.toString(), "-i", index.toString(), "--embed-dims", "128");
+        assertTrue(warning.contains("predates embedder fingerprints"), warning);
+
+        String err = runForStderr(2, "query", "hello", "-i", index.toString()); // default hashing = 256 dims
+        assertTrue(err.contains("built with 128-dimensional") && err.contains("produces 256"), err);
     }
 
     @Test

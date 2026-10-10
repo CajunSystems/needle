@@ -179,6 +179,28 @@ class NeedleTest {
     }
 
     @Test
+    void aWrongEmbedderIsRefusedBeforeItIsAskedForItsSize(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            n.indexAll(CORPUS);
+        }
+        ConceptEmbedder probing = new ConceptEmbedder() {
+            @Override
+            public String fingerprint() {
+                return "model-b";
+            }
+
+            @Override
+            public int dimensions() {
+                throw new AssertionError("dimensions() can be a billed probe and must not run");
+            }
+        };
+        assertThrows(IllegalStateException.class, () -> Needle.builder().indexDir(dir).embedder(probing).build());
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            assertEquals("model-a", n.indexedEmbedderFingerprint());
+        }
+    }
+
+    @Test
     void anIndexWithoutAFingerprintStaysUncheckedRatherThanAdoptingOne(@TempDir Path dir) {
         // Built by an embedder that does not say what it is, as every index before fingerprints was.
         try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
@@ -190,6 +212,7 @@ class NeedleTest {
         // Recording model-a above would have locked out the embedder that really built most of the vectors.
         try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-b")).build()) {
             assertEquals(5, n.chunkCount());
+            assertEquals(null, n.indexedEmbedderFingerprint());
         }
     }
 
