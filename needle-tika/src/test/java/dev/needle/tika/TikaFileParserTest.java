@@ -6,11 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.needle.ingest.FileParser;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -23,6 +27,10 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFStyle;
 import org.apache.poi.xwpf.usermodel.XWPFStyles;
+import org.apache.tika.metadata.Metadata;
+import org.apache.tika.mime.MediaType;
+import org.apache.tika.parser.ParseContext;
+import org.apache.tika.parser.Parser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTDecimalNumber;
@@ -30,6 +38,7 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTPPrGeneral;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTString;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTStyle;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STStyleType;
+import org.xml.sax.ContentHandler;
 
 class TikaFileParserTest {
 
@@ -186,13 +195,113 @@ class TikaFileParserTest {
     }
 
     @Test
+    void reportsSmallSizeLimitsInTheRightUnit(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("big.pdf");
+        Files.write(file, new byte[600 * 1024]);
+        TikaFileParser limited = TikaFileParser.builder().maxFileBytes(512 * 1024).build();
+
+        FileParser.UnreadableFileException e =
+                assertThrows(FileParser.UnreadableFileException.class, () -> limited.parse(file));
+        assertEquals("larger than 512 KB", e.getMessage());
+    }
+
+    @Test
     void abandonsAParseThatTakesTooLong(@TempDir Path dir) throws Exception {
-        Path file = docx(dir, "word ".repeat(20000));
-        TikaFileParser impatient = TikaFileParser.builder().timeout(Duration.ofNanos(1)).build();
+        Path file = Files.writeString(dir.resolve("a.pdf"), "x");
+        CountDownLatch interrupted = new CountDownLatch(1);
+        TikaFileParser impatient = TikaFileParser.builder().timeout(Duration.ofMillis(50))
+                .parser(parserThat(() -> {
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException e) {
+                        interrupted.countDown();
+                    }
+                })).build();
 
         FileParser.UnreadableFileException e =
                 assertThrows(FileParser.UnreadableFileException.class, () -> impatient.parse(file));
-        assertTrue(e.getMessage().contains("took longer than"), e.getMessage());
+        assertEquals("parsing took longer than 50 ms", e.getMessage());
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the parse thread was interrupted");
+    }
+
+    @Test
+    void rejectsSubMillisecondTimeouts() {
+        assertThrows(IllegalArgumentException.class, () -> TikaFileParser.builder().timeout(Duration.ofNanos(1)));
+    }
+
+    @Test
+    void stopsOnceTooManyTimedOutParsesAreStillRunning(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("a.pdf"), "x");
+        CountDownLatch release = new CountDownLatch(1);
+        TikaFileParser stuck = TikaFileParser.builder().timeout(Duration.ofMillis(20))
+                .parser(parserThat(() -> {
+                    while (release.getCount() > 0) {
+                        try {
+                            release.await(); // ignores interruption, like a parser stuck in a loop
+                        } catch (InterruptedException ignored) {
+                            // keep going
+                        }
+                    }
+                })).build();
+        try {
+            for (int i = 0; i < TikaFileParser.MAX_ABANDONED; i++) {
+                assertThrows(FileParser.UnreadableFileException.class, () -> stuck.parse(file));
+            }
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> stuck.parse(file));
+            assertTrue(e.getMessage().contains("still running"), e.getMessage());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void interruptionStopsTheRunInsteadOfSkippingTheFile(@TempDir Path dir) throws Exception {
+        Path file = docx(dir, "Some text");
+        Thread.currentThread().interrupt();
+        try {
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> PARSER.parse(file));
+            assertTrue(e.getMessage().startsWith("interrupted while parsing"), e.getMessage());
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt flag is kept");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void reportsOutOfMemoryAsSuch(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("a.xlsx"), "x");
+        TikaFileParser parser = TikaFileParser.builder().parser(parserThat(() -> {
+            throw new OutOfMemoryError("Java heap space");
+        })).build();
+
+        FileParser.UnreadableFileException e =
+                assertThrows(FileParser.UnreadableFileException.class, () -> parser.parse(file));
+        assertTrue(e.getMessage().startsWith("out of memory while parsing"), e.getMessage());
+    }
+
+    @Test
+    void doesNotBlameTheFileForAClassThatCannotLoad(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("a.docx"), "x");
+        TikaFileParser parser = TikaFileParser.builder().parser(parserThat(() -> {
+            throw new NoClassDefFoundError("org/apache/poi/Missing");
+        })).build();
+
+        assertThrows(NoClassDefFoundError.class, () -> parser.parse(file));
+    }
+
+    /** A Tika parser that runs {@code body} and extracts nothing. */
+    private static Parser parserThat(Runnable body) {
+        return new Parser() {
+            @Override
+            public Set<MediaType> getSupportedTypes(ParseContext context) {
+                return Set.of();
+            }
+
+            @Override
+            public void parse(InputStream stream, ContentHandler handler, Metadata metadata, ParseContext context) {
+                body.run();
+            }
+        };
     }
 
     // ---- nothing runs outside the JVM ----

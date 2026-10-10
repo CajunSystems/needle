@@ -102,6 +102,8 @@ public final class FileSystemSource implements DocumentSource {
     private Stream<Document> read(Path file) {
         String id = base.relativize(file).toString().replace('\\', '/');
         Map<String, String> metadata = new HashMap<>();
+        metadata.put("path", id);
+        metadata.put("filename", file.getFileName().toString());
         String ext = extension(file);
         FileParser parser = parsers.get(ext);
         if (parser != null) {
@@ -112,15 +114,11 @@ public final class FileSystemSource implements DocumentSource {
                 onSkip.accept(file, e.getMessage());
                 return Stream.empty();
             }
-            metadata.putAll(parsed.metadata());
-            metadata.put("path", id);
-            metadata.put("filename", file.getFileName().toString());
+            parsed.metadata().forEach(metadata::putIfAbsent); // a parser cannot override path or filename
             return Stream.of(new Document(id, parsed.text(), metadata));
         }
         try {
             String text = Files.readString(file);
-            metadata.put("path", id);
-            metadata.put("filename", file.getFileName().toString());
             if (HTML.contains(ext)) {
                 HtmlToMarkdown.Result html = HtmlToMarkdown.convert(text);
                 text = html.markdown();

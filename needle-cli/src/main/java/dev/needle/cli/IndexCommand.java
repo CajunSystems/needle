@@ -26,8 +26,8 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 @Command(name = "index", mixinStandardHelpOptions = true,
-        description = "Index a directory (or single file) of text documents. Re-running updates documents by path; "
-                + "add --prune to also remove documents that no longer exist on disk.")
+        description = "Index a directory (or single file) of documents: text, Markdown, HTML, PDF and "
+                + "Office formats. Re-running updates documents by path; add --prune to also remove documents that no longer exist on disk.")
 final class IndexCommand implements Callable<Integer> {
 
     private static final int BATCH_DOCS = 256;

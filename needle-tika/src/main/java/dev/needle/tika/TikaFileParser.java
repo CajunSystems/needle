@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -17,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.tika.config.ServiceLoader;
 import org.apache.tika.exception.EncryptedDocumentException;
 import org.apache.tika.exception.WriteLimitReachedException;
@@ -56,7 +58,10 @@ import org.xml.sax.ContentHandler;
  * Each of these, like a corrupt or encrypted file, is reported as an {@link UnreadableFileException},
  * which {@code FileSystemSource} turns into a skipped file with a reason. A timed-out parse cannot always
  * be stopped (Tika parsers do not all respond to interruption); it then finishes on a daemon thread and
- * its result is discarded. Isolating parsing in a separate process is the remedy if that matters.
+ * its result is discarded. Once more than {@value #MAX_ABANDONED} such parses are still running, parsing
+ * fails with an {@link IllegalStateException} instead, as it does when the calling thread is interrupted or
+ * the JVM cannot load a parser class: those are not problems with one file. Isolating parsing in a separate
+ * process is the remedy if that matters.
  *
  * <p>Thread-safe.
  */
@@ -66,11 +71,20 @@ public final class TikaFileParser implements FileParser {
     public static final Set<String> DEFAULT_EXTENSIONS = Set.of(
             "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "odp", "ods", "rtf", "epub");
 
-    private final Parser parser;
+    /** Timed-out parses still running before the run is stopped. */
+    static final int MAX_ABANDONED = 4;
+
+    private static final int PENDING = 0;
+    private static final int RUNNING = 1;
+    private static final int DONE = 2;
+    private static final int ABANDONED = 3;
+
+    private volatile Parser parser;
     private final Set<String> extensions;
     private final Duration timeout;
     private final int maxChars;
     private final long maxFileBytes;
+    private final AtomicInteger abandoned = new AtomicInteger();
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "needle-tika");
         t.setDaemon(true); // an abandoned parse must not keep the JVM alive
@@ -82,9 +96,7 @@ public final class TikaFileParser implements FileParser {
         this.timeout = b.timeout;
         this.maxChars = b.maxChars;
         this.maxFileBytes = b.maxFileBytes;
-        List<Class<? extends Parser>> excluded = List.of(TesseractOCRParser.class, CompositeExternalParser.class);
-        this.parser = new AutoDetectParser(
-                new DefaultParser(MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excluded));
+        this.parser = b.parser;
     }
 
     public static Builder builder() {
@@ -99,7 +111,7 @@ public final class TikaFileParser implements FileParser {
     /** Class names of every parser loaded, for tests that check what was excluded. */
     String describeParsers() {
         StringBuilder out = new StringBuilder();
-        collect(parser, out);
+        collect(parser(), out);
         return out.toString();
     }
 
@@ -119,28 +131,102 @@ public final class TikaFileParser implements FileParser {
             throw new UnreadableFileException("cannot read: " + e.getMessage(), e);
         }
         if (size > maxFileBytes) {
-            throw new UnreadableFileException("larger than " + (maxFileBytes >> 20) + " MB", null);
+            throw new UnreadableFileException("larger than " + formatBytes(maxFileBytes), null);
         }
-        Future<Parsed> result = executor.submit(() -> parseNow(file));
+        Parser p = parser(); // built here, not on the worker, so it does not count against the timeout
+        AtomicInteger state = new AtomicInteger(PENDING);
+        Future<Parsed> result = executor.submit(() -> {
+            if (!state.compareAndSet(PENDING, RUNNING)) {
+                return null; // abandoned before it started
+            }
+            try {
+                return parseNow(p, file);
+            } finally {
+                if (state.getAndSet(DONE) == ABANDONED) {
+                    abandoned.decrementAndGet();
+                }
+            }
+        });
         try {
-            return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return result.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
-            result.cancel(true);
-            throw new UnreadableFileException("parsing took longer than " + timeout.toSeconds() + " s", e);
+            abandon(state, result);
+            throw new UnreadableFileException("parsing took longer than " + formatDuration(timeout), e);
         } catch (InterruptedException e) {
-            result.cancel(true);
+            abandon(state, result);
             Thread.currentThread().interrupt();
-            throw new UnreadableFileException("interrupted", e);
+            // Not a problem with this file: stop the run rather than skip every remaining file.
+            throw new IllegalStateException("interrupted while parsing " + file, e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof UnreadableFileException unreadable) {
                 throw unreadable;
             }
+            if (cause instanceof OutOfMemoryError) {
+                throw new UnreadableFileException(
+                        "out of memory while parsing; raise the heap (-Xmx) or lower maxFileBytes", cause);
+            }
+            if (cause instanceof StackOverflowError) {
+                throw new UnreadableFileException("too deeply nested to parse", cause);
+            }
+            if (cause instanceof Error error) {
+                throw error; // a broken classpath or JVM is not a property of this file
+            }
             throw new UnreadableFileException(describe(cause), cause);
         }
     }
 
-    private Parsed parseNow(Path file) throws Exception {
+    /**
+     * Gives up on a parse. One that does not respond to interruption keeps running; past
+     * {@link #MAX_ABANDONED} of those the run is stopped, since each holds a thread, the file and its text.
+     */
+    private void abandon(AtomicInteger state, Future<Parsed> result) {
+        int s;
+        do {
+            s = state.get();
+        } while (s != DONE && !state.compareAndSet(s, ABANDONED));
+        result.cancel(true);
+        if (s == RUNNING && abandoned.incrementAndGet() > MAX_ABANDONED) {
+            throw new IllegalStateException(abandoned.get() + " timed-out parses are still running; parsing "
+                    + "is not isolated, so stopping (skip PDF and Office files with --text-only)");
+        }
+    }
+
+    private Parser parser() {
+        Parser p = parser;
+        if (p == null) {
+            synchronized (this) {
+                p = parser;
+                if (p == null) {
+                    // Loading the parser registry takes a few hundred ms; pay it only if a file needs it.
+                    List<Class<? extends Parser>> excluded =
+                            List.of(TesseractOCRParser.class, CompositeExternalParser.class);
+                    p = new AutoDetectParser(
+                            new DefaultParser(MediaTypeRegistry.getDefaultRegistry(), new ServiceLoader(), excluded));
+                    parser = p;
+                }
+            }
+        }
+        return p;
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes >= 1L << 20) {
+            return bytes % (1L << 20) == 0 ? (bytes >> 20) + " MB"
+                    : String.format(Locale.ROOT, "%.1f MB", bytes / (double) (1L << 20));
+        }
+        if (bytes >= 1L << 10) {
+            return bytes % (1L << 10) == 0 ? (bytes >> 10) + " KB"
+                    : String.format(Locale.ROOT, "%.1f KB", bytes / (double) (1L << 10));
+        }
+        return bytes + " bytes";
+    }
+
+    private static String formatDuration(Duration d) {
+        return d.toMillis() % 1000 == 0 ? d.toSeconds() + " s" : d.toMillis() + " ms";
+    }
+
+    private Parsed parseNow(Parser parser, Path file) throws Exception {
         ToXMLContentHandler xhtml = new ToXMLContentHandler();
         ContentHandler limited = new WriteOutContentHandler(xhtml, maxChars);
         Metadata metadata = new Metadata();
@@ -227,16 +313,17 @@ public final class TikaFileParser implements FileParser {
         private Duration timeout = Duration.ofSeconds(60);
         private int maxChars = 5_000_000;
         private long maxFileBytes = 100L << 20;
+        private Parser parser;
 
         public Builder extensions(Set<String> extensions) {
             this.extensions = extensions;
             return this;
         }
 
-        /** Per-file limit (default 60 s). */
+        /** Per-file limit (default 60 s, at least 1 ms). */
         public Builder timeout(Duration timeout) {
-            if (timeout.isNegative() || timeout.isZero()) {
-                throw new IllegalArgumentException("timeout must be positive: " + timeout);
+            if (timeout.compareTo(Duration.ofMillis(1)) < 0) {
+                throw new IllegalArgumentException("timeout must be at least 1 ms: " + timeout);
             }
             this.timeout = timeout;
             return this;
@@ -257,6 +344,12 @@ public final class TikaFileParser implements FileParser {
                 throw new IllegalArgumentException("maxFileBytes must be >= 1: " + maxFileBytes);
             }
             this.maxFileBytes = maxFileBytes;
+            return this;
+        }
+
+        /** Replaces Tika's parser registry, for tests. */
+        Builder parser(Parser parser) {
+            this.parser = parser;
             return this;
         }
 
