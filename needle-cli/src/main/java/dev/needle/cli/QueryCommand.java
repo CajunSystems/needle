@@ -5,9 +5,12 @@ import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
 import dev.needle.api.spi.Embedder;
+import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
@@ -39,12 +42,15 @@ final class QueryCommand implements Callable<Integer> {
     @Mixin
     RerankerOptions rerank;
 
+    @Mixin
+    RewriterOptions rewriter;
+
     @Override
     public Integer call() {
         try {
             return search();
         } catch (IllegalStateException | IllegalArgumentException | dev.needle.embed.RerankException
-                | dev.needle.onnx.ModelException e) {
+                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (java.io.UncheckedIOException e) {
@@ -59,9 +65,17 @@ final class QueryCommand implements Callable<Integer> {
             return 2;
         }
         rerank.validate(); // before loading the embedder, which may mean a download
+        rewriter.validate();
         Embedder embedder = options.build();
+        QueryRewriter built = rewriter.build();
+        List<QueryRewriter.Rewrite> rewrites = new ArrayList<>(1);
+        QueryRewriter recording = built == null ? null : (q, answer) -> {
+            QueryRewriter.Rewrite r = built.rewrite(q, answer);
+            rewrites.add(r);
+            return r;
+        };
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
-                .readOnly(true).build()) {
+                .queryRewriter(recording).readOnly(true).build()) {
             SearchResult result =
                     needle.search(new SearchRequest(query, topK, mode, filters));
             int i = 1;
@@ -75,12 +89,19 @@ final class QueryCommand implements Callable<Integer> {
             }
             if (explain) {
                 System.out.println();
-                result.trace().stages().forEach(s -> System.out.printf("  %-9s %6.1f ms  %d results%n",
+                rewrites.forEach(r -> {
+                    r.queries().forEach(q -> System.out.println("  rewritten: " + q));
+                    if (r.hypotheticalAnswer() != null) {
+                        System.out.println("  hyde: " + snippet(r.hypotheticalAnswer()));
+                    }
+                });
+                result.trace().stages().forEach(s -> System.out.printf("  %-14s %6.1f ms  %d results%n",
                         s.name(), s.elapsed().toNanos() / 1e6, s.resultCount()));
             }
         } finally {
             EmbedderOptions.release(embedder);
             rerank.release();
+            rewriter.release();
         }
         return 0;
     }

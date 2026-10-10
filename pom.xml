@@ -18,6 +18,7 @@
     <module>needle-embed</module>
     <module>needle-onnx</module>
     <module>needle-tika</module>
+    <module>needle-anthropic</module>
     <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
@@ -40,6 +41,7 @@
       is no longer needed.
     -->
     <onnxruntime.version>1.23.0</onnxruntime.version>
+    <anthropic.version>2.64.0</anthropic.version>
     <junit.version>5.13.4</junit.version>
   </properties>
 
@@ -74,6 +76,16 @@
         <groupId>dev.needle</groupId>
         <artifactId>needle-onnx</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.needle</groupId>
+        <artifactId>needle-anthropic</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.anthropic</groupId>
+        <artifactId>anthropic-java</artifactId>
+        <version>${anthropic.version}</version>
       </dependency>
       <dependency>
         <groupId>com.microsoft.onnxruntime</groupId>

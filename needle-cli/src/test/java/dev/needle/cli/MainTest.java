@@ -215,6 +215,27 @@ class MainTest {
     }
 
     @Test
+    void rewriterSettingsWithoutARewriterAreRefused(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        Path q = queries(tmp, "{\"query\": \"alpha\", \"relevant\": [\"a.md\"]}\n");
+
+        for (String[] stray : new String[][] {
+                {"--rewrite-model", "m"}, {"--rewrite-corpus", "docs"}, {"--rewrite-queries", "2"}, {"--no-rewrite-hyde"}}) {
+            for (String cmd : new String[] {"query", "eval"}) {
+                String target = cmd.equals("query") ? "x" : q.toString();
+                String[] args = concat(new String[] {cmd, target, "-i", idx, "--embedder", "none"}, stray);
+                assertTrue(runForStderr(2, args).contains("no effect without --rewriter anthropic"), cmd + " " + stray[0]);
+            }
+        }
+        String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--rewriter", "anthropic",
+                "--rewrite-queries", "0", "--no-rewrite-hyde");
+        assertTrue(err.contains("nothing to rewrite"), err);
+    }
+
+    @Test
     void aMissingRerankApiKeyProducesAHintNotJustA401(@TempDir Path tmp) throws Exception {
         Path idx = smallIndex(tmp, "--embedder", "none");
         var calls = new java.util.concurrent.atomic.AtomicInteger();

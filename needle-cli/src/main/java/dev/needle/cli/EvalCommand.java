@@ -2,7 +2,9 @@ package dev.needle.cli;
 
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.spi.Embedder;
+import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
+import dev.needle.core.rewrite.CachingQueryRewriter;
 import dev.needle.embed.CachingEmbedder;
 import dev.needle.eval.EvalQuery;
 import dev.needle.eval.EvalReport;
@@ -56,6 +58,9 @@ final class EvalCommand implements Callable<Integer> {
     @Mixin
     RerankerOptions rerank;
 
+    @Mixin
+    RewriterOptions rewriter;
+
     @Override
     public Integer call() {
         if (!Files.isDirectory(options.indexDir)) {
@@ -65,7 +70,7 @@ final class EvalCommand implements Callable<Integer> {
         try {
             return evaluate();
         } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException
-                | dev.needle.onnx.ModelException e) {
+                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {
@@ -79,20 +84,24 @@ final class EvalCommand implements Callable<Integer> {
         Evaluator evaluator = new Evaluator(ks, warmup); // validates ks and warmup before any work
 
         rerank.validate(); // before loading the embedder, which may mean a download
+        rewriter.validate();
         Embedder embedder = options.build();
         try {
             return evaluate(queries, evaluator, embedder);
         } finally {
             EmbedderOptions.release(embedder);
             rerank.release();
+            rewriter.release();
         }
     }
 
     private int evaluate(List<EvalQuery> queries, Evaluator evaluator, Embedder embedder) throws IOException {
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
+        QueryRewriter built = rewriter.build();
+        QueryRewriter rewrites = built == null ? null : new CachingQueryRewriter(built, 100_000);
         List<EvalReport> reports = new ArrayList<>();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)
-                .readOnly(true).build()) {
+                .queryRewriter(rewrites).readOnly(true).build()) {
             checkJudgments(queries, needle.documentIds());
 
             boolean semantic = needle.semanticSearchAvailable();
@@ -106,23 +115,38 @@ final class EvalCommand implements Callable<Integer> {
                                 : "this index was built without vectors") + ". Use --modes LEXICAL, or re-index with an embedder.");
             }
 
-            String embeddingNote = null;
+            List<String> notes = new ArrayList<>();
+            if (rewrites != null) {
+                // Rewrite every query once up front: every mode and pass then searches the same rewrite, and
+                // the API call stays out of the per-mode latency (it is reported here instead).
+                long start = System.nanoTime();
+                // Needle asks for a hypothetical answer only when the mode searches semantically.
+                toRun.stream().map(m -> m != SearchMode.LEXICAL).distinct()
+                        .forEach(answer -> queries.forEach(q -> rewrites.rewrite(q.query(), answer)));
+                notes.add(String.format("query rewriting (excluded from latency): %.1f ms/query avg",
+                        (System.nanoTime() - start) / 1e6 / queries.size()));
+            }
             if (semantic) {
                 // Embed every query once up front: all modes then see identical, cached query vectors,
                 // no paid call is repeated, and network time stays out of the per-mode latency.
                 long start = System.nanoTime();
                 queries.forEach(q -> cached.embedQuery(q.query()));
-                embeddingNote = String.format("query embedding (excluded from latency): %.1f ms/query avg",
-                        (System.nanoTime() - start) / 1e6 / queries.size());
+                notes.add(String.format("query embedding (excluded from latency): %.1f ms/query avg",
+                        (System.nanoTime() - start) / 1e6 / queries.size()));
             }
             for (SearchMode mode : toRun) {
-                // One Needle (one index snapshot, same cached query vectors); only the rerank stage differs.
-                reports.add(evaluator.run(mode.name(), needle::search, queries, mode, false));
-                if (rerank.enabled()) {
-                    reports.add(evaluator.run(mode.name() + "+rerank", needle::search, queries, mode, true));
+                // One Needle (one index snapshot, same cached query vectors and rewrites); only the rewrite
+                // and rerank stages differ between columns.
+                for (boolean rewrite : rewrites == null ? List.of(false) : List.of(false, true)) {
+                    Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite));
+                    String label = mode.name() + (rewrite ? "+rewrite" : "");
+                    reports.add(evaluator.run(label, searcher, queries, mode, false));
+                    if (rerank.enabled()) {
+                        reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                    }
                 }
             }
-            print(reports, embeddingNote, rerank.enabled());
+            print(reports, notes, rerank.enabled());
         }
         if (showMisses) {
             reports.forEach(this::printMisses);
@@ -149,26 +173,29 @@ final class EvalCommand implements Callable<Integer> {
         System.err.println("warning: " + message);
     }
 
-    private static void print(List<EvalReport> reports, String embeddingNote, boolean reranked) {
+    private static void print(List<EvalReport> reports, List<String> notes, boolean reranked) {
         System.out.printf("%d queries%n%n", reports.get(0).queryCount());
         System.out.printf("%-12s", "metric");
-        reports.forEach(r -> System.out.printf("%16s", r.label()));
+        // Wide enough for labels like "SEMANTIC+rewrite+rerank".
+        int width = Math.max(16, reports.stream().mapToInt(r -> r.label().length() + 2).max().orElse(0));
+        reports.forEach(r -> System.out.printf("%" + width + "s", r.label()));
         System.out.println();
         for (String metric : reports.get(0).metrics().keySet()) {
             if (metric.startsWith("hit@")) {
                 continue; // reported via misses; keep the table to the standard metrics
             }
             System.out.printf("%-12s", metric);
-            reports.forEach(r -> System.out.printf("%16.3f", r.metrics().get(metric)));
+            reports.forEach(r -> System.out.printf("%" + width + ".3f", r.metrics().get(metric)));
             System.out.println();
         }
         System.out.printf("%-12s", "p50 ms");
-        reports.forEach(r -> System.out.printf("%16.1f", r.latencyP50Ms()));
+        reports.forEach(r -> System.out.printf("%" + width + ".1f", r.latencyP50Ms()));
         System.out.printf("%n%-12s", "p95 ms");
-        reports.forEach(r -> System.out.printf("%16.1f", r.latencyP95Ms()));
+        reports.forEach(r -> System.out.printf("%" + width + ".1f", r.latencyP95Ms()));
         System.out.println();
-        if (embeddingNote != null) {
-            System.out.println("\n" + embeddingNote);
+        if (!notes.isEmpty()) {
+            System.out.println();
+            notes.forEach(System.out::println);
         }
         if (reranked) {
             System.out.println("note: +rerank latency includes reranker calls (network round trips for a remote reranker). "
