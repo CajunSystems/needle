@@ -1,6 +1,7 @@
 package dev.needle.eval;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -120,6 +121,42 @@ class EvaluatorTest {
         Path g = Files.writeString(dir.resolve("g.jsonl"), "{\"relevant\": [\"a\"]}\n");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> EvalQuery.loadJsonl(g))
                 .getMessage().contains("\"query\" must be a non-empty string"));
+    }
+
+    @Test
+    void answerCoverageUsesTheBestChunkPerDocumentAndOnlyQueriesWithAnswers() {
+        List<EvalQuery> queries = List.of(
+                new EvalQuery("q1", "first", Map.of("a", 1), List.of("alpha one", "beta two")),
+                new EvalQuery("q2", "second", Map.of("b", 1)));
+        Evaluator.Searcher searcher = req -> {
+            List<Hit> hits = List.of(
+                    new Hit(new Chunk("a#0", "a", 0, "Alpha  one", Map.of()), 1.0, Map.of()),
+                    new Hit(new Chunk("a#1", "a", 1, "beta two", Map.of()), 0.9, Map.of()), // same document
+                    new Hit(new Chunk("c#0", "c", 0, "*beta* two", Map.of()), 0.8, Map.of()));
+            return new SearchResult(hits, new Trace(List.of()));
+        };
+
+        EvalReport report = new Evaluator(List.of(1, 2)).run("t", searcher, queries, SearchMode.HYBRID);
+
+        // Only a#0 counts for document a, so "beta two" is found at rank 2 (document c), not rank 1.
+        assertEquals(0.5, report.metrics().get("answer@1"), 1e-12, "averaged over q1 only");
+        assertEquals(1.0, report.metrics().get("answer@2"), 1e-12);
+        assertTrue(report.queries().get(0).metrics().containsKey("answer@1"));
+        assertFalse(report.queries().get(1).metrics().containsKey("answer@1"));
+    }
+
+    @Test
+    void loadsAnswersAndIgnoresUnknownFields(@TempDir Path dir) throws Exception {
+        Path f = Files.writeString(dir.resolve("q.jsonl"),
+                "{\"id\": \"m1\", \"query\": \"x\", \"relevant\": {\"a.md\": 2}, \"answers\": [\"uv sync\"], "
+                        + "\"type\": \"multi-page\", \"why\": \"notes for reviewers\"}\n");
+        EvalQuery q = EvalQuery.loadJsonl(f).get(0);
+        assertEquals(List.of("uv sync"), q.answers());
+        for (String bad : new String[] {"\"answers\": \"uv sync\"", "\"answers\": [1]", "\"answers\": [\" \"]"}) {
+            Path g = Files.writeString(dir.resolve("bad.jsonl"),
+                    "{\"query\": \"x\", \"relevant\": [\"a\"], " + bad + "}\n");
+            assertThrows(IllegalArgumentException.class, () -> EvalQuery.loadJsonl(g), bad);
+        }
     }
 
     @Test

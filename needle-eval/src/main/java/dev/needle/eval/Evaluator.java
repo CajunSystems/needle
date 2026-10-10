@@ -80,14 +80,19 @@ public final class Evaluator {
             double ms = (System.nanoTime() - start) / 1e6;
             latencies.add(ms);
 
-            List<String> ranked = distinctDocs(result, maxK);
-            results.add(new EvalReport.QueryResult(q.id(), q.query(), ranked, score(ranked, q), ms));
+            List<Hit> best = bestPerDocument(result, maxK);
+            List<String> ranked = best.stream().map(h -> h.chunk().docId()).toList();
+            List<String> texts = best.stream().map(h -> h.chunk().text()).toList();
+            results.add(new EvalReport.QueryResult(q.id(), q.query(), ranked, score(ranked, texts, q), ms));
         }
 
+        // answer@k exists only for queries with answers, so each metric is averaged over the queries that have it.
         Map<String, Double> means = new LinkedHashMap<>();
-        for (String key : results.get(0).metrics().keySet()) {
-            means.put(key, results.stream().mapToDouble(r -> r.metrics().get(key)).average().orElse(0));
+        for (EvalReport.QueryResult r : results) {
+            r.metrics().keySet().forEach(key -> means.putIfAbsent(key, 0.0));
         }
+        means.replaceAll((key, zero) -> results.stream().filter(r -> r.metrics().containsKey(key))
+                .mapToDouble(r -> r.metrics().get(key)).average().orElse(0));
         Collections.sort(latencies);
         return new EvalReport(label, queries.size(), means, percentile(latencies, 50), percentile(latencies, 95),
                 results);
@@ -98,18 +103,22 @@ public final class Evaluator {
                 .withGroupByDocument(true);
     }
 
-    private static List<String> distinctDocs(SearchResult result, int limit) {
+    /** The first (best) hit of each document, up to {@code limit} documents. */
+    private static List<Hit> bestPerDocument(SearchResult result, int limit) {
         Set<String> docs = new LinkedHashSet<>();
+        List<Hit> best = new ArrayList<>();
         for (Hit hit : result.hits()) {
-            docs.add(hit.chunk().docId());
-            if (docs.size() == limit) {
-                break;
+            if (docs.add(hit.chunk().docId())) {
+                best.add(hit);
+                if (best.size() == limit) {
+                    break;
+                }
             }
         }
-        return List.copyOf(docs);
+        return best;
     }
 
-    private Map<String, Double> score(List<String> ranked, EvalQuery q) {
+    private Map<String, Double> score(List<String> ranked, List<String> texts, EvalQuery q) {
         Map<String, Double> m = new LinkedHashMap<>();
         for (int k : ks) {
             m.put("recall@" + k, Metrics.recall(ranked, q, k));
@@ -122,6 +131,11 @@ public final class Evaluator {
         }
         for (int k : ks) {
             m.put("hit@" + k, Metrics.hit(ranked, q, k));
+        }
+        if (!q.answers().isEmpty()) {
+            for (int k : ks) {
+                m.put("answer@" + k, Metrics.answerCoverage(texts, q.answers(), k));
+            }
         }
         return m;
     }

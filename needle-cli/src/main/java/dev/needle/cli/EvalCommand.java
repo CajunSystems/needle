@@ -116,6 +116,11 @@ final class EvalCommand implements Callable<Integer> {
             }
 
             List<String> notes = new ArrayList<>();
+            long withAnswers = queries.stream().filter(q -> !q.answers().isEmpty()).count();
+            if (withAnswers > 0) {
+                notes.add(String.format("answer@k: share of answer phrases in the returned text, over the %d of %d "
+                        + "queries that list answers", withAnswers, queries.size()));
+            }
             if (rewrites != null) {
                 // Rewrite every query once up front: every mode and pass then searches the same rewrite, and
                 // the API call stays out of the per-mode latency (it is reported here instead).

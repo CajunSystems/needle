@@ -13,6 +13,22 @@ public final class Metrics {
         return (double) hits(ranked, q, k) / relevant;
     }
 
+    /**
+     * Share of the answer phrases that appear in the text of the top k results. Matching ignores case,
+     * runs of whitespace and Markdown emphasis/code markers ({@code *}, {@code _}, {@code `}).
+     *
+     * @param texts the text each result returns, in rank order
+     */
+    public static double answerCoverage(List<String> texts, List<String> answers, int k) {
+        String haystack = normalize(String.join("\n", texts.subList(0, Math.min(k, texts.size()))));
+        long found = answers.stream().filter(a -> haystack.contains(normalize(a))).count();
+        return (double) found / answers.size();
+    }
+
+    static String normalize(String text) {
+        return text.toLowerCase(java.util.Locale.ROOT).replaceAll("[*_`]", "").replaceAll("\\s+", " ").strip();
+    }
+
     /** 1 if any relevant document appears in the top k, else 0. */
     public static double hit(List<String> ranked, EvalQuery q, int k) {
         return hits(ranked, q, k) > 0 ? 1.0 : 0.0;

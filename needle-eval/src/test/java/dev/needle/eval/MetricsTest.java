@@ -52,4 +52,14 @@ class MetricsTest {
         assertEquals(dcg / idcg, Metrics.ndcg(List.of("b", "a"), q, 2), 1e-12);
         assertEquals(1.0, Metrics.ndcg(List.of("a", "b"), q, 2), 1e-12);
     }
+
+    @Test
+    void answerCoverageIgnoresCaseWhitespaceAndMarkdownMarkers() {
+        List<String> texts = List.of("Run `uv sync --locked`\nin CI.", "Set **UV_FROZEN** to skip it.");
+        List<String> answers = List.of("uv sync --locked in ci", "uv_frozen", "uv lock --check");
+
+        assertEquals(1.0 / 3, Metrics.answerCoverage(texts, answers, 1), 1e-9);
+        assertEquals(2.0 / 3, Metrics.answerCoverage(texts, answers, 2), 1e-9);
+        assertEquals(2.0 / 3, Metrics.answerCoverage(texts, answers, 10), 1e-9, "k beyond the results");
+    }
 }

@@ -40,3 +40,21 @@ needle eval docs/eval/uv-docs-0.8.0.jsonl -i /tmp/uv-idx-auto --embedder onnx --
 
 This uses the default Claude Haiku 5.5; add `--rewrite-model claude-opus-5-5` for Opus 5.5. Rewrites are
 sampled, so repeated runs differ slightly.
+
+## `uv-docs-0.8.0-multipage.jsonl`
+
+29 queries over the same corpus whose answers need more than one page, for M3 (graph). 19 are
+*multi-page* (the answer is split across two or three pages; every one has at least two grade-2 pages)
+and 10 are *cross-reference* (the wording matches one page, but the answer is on a page it links to).
+In 25 of them an essential page links to another. Each query also lists `answers`: phrases copied from
+the answering passages, every one checked to occur on a listed page and on no other page in the corpus,
+so `answer@k` measures whether results carry the answer text. The extra fields `type`, `linked` and `why`
+(which part of the answer is on which page) are for reviewers; `needle eval` ignores them.
+
+Written and labelled before any M3 code, by the same author as the code being measured, drafted with an
+LLM reading the pages and then checked by hand. Not duplicating the single-page set.
+
+Baseline (`needle eval docs/eval/uv-docs-0.8.0-multipage.jsonl -i /tmp/uv-idx-auto --embedder onnx`),
+HYBRID: recall@5 0.845, recall@10 0.917, nDCG@10 0.788, answer@5 0.486, answer@10 0.486; all essential
+pages in the top 5 for 24 of 29 queries. Pages are mostly found; the returned passages mostly do not
+contain the answer.

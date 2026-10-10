@@ -295,7 +295,13 @@ then compare modes on your own data:
 ```jsonl
 {"id": "q1", "query": "rotate api keys", "relevant": ["security/keys.md"]}
 {"id": "q2", "query": "ERR_4521", "relevant": {"runbooks/disk.md": 2, "faq.md": 1}}
+{"id": "q3", "query": "fail CI if the lockfile is stale", "relevant": ["ci.md"], "answers": ["uv sync --locked"]}
 ```
+
+`answers` is optional: short phrases from the passages that answer the query. When present, `answer@k`
+reports the share of them found in the text the top k results return (ignoring case, whitespace and
+Markdown markers), which shows whether results carry the answer rather than only pointing at the right
+document. It is averaged over the queries that have answers.
 
 ```bash
 needle eval queries.jsonl --show-misses --json report.json   # use the same embedder flags as `index`
