@@ -44,8 +44,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.needle/models
-          # The revision and digests live in OnnxModel, so changing the model invalidates this.
-          key: needle-models-${{ runner.os }}-${{ hashFiles('needle-onnx/src/main/java/dev/needle/onnx/OnnxModel.java') }}
+          # Revisions and digests live in OnnxModel and OnnxRerankerModel, so changing either model
+          # invalidates this. (A cache hit is never re-saved, so a key that missed a model would download
+          # it on every run.)
+          key: needle-models-${{ runner.os }}-${{ hashFiles('needle-onnx/src/main/java/dev/needle/onnx/OnnxModel.java', 'needle-onnx/src/main/java/dev/needle/onnx/OnnxRerankerModel.java') }}
 
       - name: Build and test
         env:

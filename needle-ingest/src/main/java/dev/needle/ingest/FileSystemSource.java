@@ -11,6 +11,8 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -18,7 +20,8 @@ import java.util.stream.Stream;
  * Reads text files under a directory (or a single file). The document id is the path relative
  * to the root, so re-running over the same tree updates documents instead of duplicating them.
  * A single file named as the root is always read, whatever its extension.
- * Files that are not valid UTF-8 are skipped and reported to {@code onSkip}. HTML is converted to
+ * Other formats (PDF, Office, ...) are read by {@link FileParser}s, such as {@code TikaFileParser}.
+ * Files that are not valid UTF-8, or that a parser cannot read, are skipped and reported to {@code onSkip}. HTML is converted to
  * Markdown-structured text (see {@link HtmlToMarkdown}), its {@code <title>} kept as {@code title} metadata.
  */
 public final class FileSystemSource implements DocumentSource {
@@ -37,7 +40,8 @@ public final class FileSystemSource implements DocumentSource {
 
     private final Path root;
     private final Set<String> extensions;
-    private final Consumer<Path> onSkip;
+    private final BiConsumer<Path, String> onSkip;
+    private final Map<String, FileParser> parsers = new HashMap<>();
     private final boolean singleFile;
     private final Path base;
 
@@ -45,10 +49,27 @@ public final class FileSystemSource implements DocumentSource {
         this(root, DEFAULT_EXTENSIONS, p -> {});
     }
 
+    /** @param onSkip called with each file that is skipped because it is not valid UTF-8 */
     public FileSystemSource(Path root, Set<String> extensions, Consumer<Path> onSkip) {
+        this(root, extensions, List.of(), (file, reason) -> onSkip.accept(file));
+    }
+
+    /**
+     * @param parsers read the files with their extensions (in addition to {@code extensions}), e.g. PDF
+     *                and Office documents; a later parser wins an extension both claim
+     * @param onSkip  called with each file that is skipped and why (not UTF-8, or a parser could not
+     *                read it)
+     */
+    public FileSystemSource(Path root, Set<String> extensions, List<FileParser> parsers,
+            BiConsumer<Path, String> onSkip) {
         this.root = root;
         this.extensions = extensions;
         this.onSkip = onSkip;
+        for (FileParser parser : parsers) {
+            for (String ext : parser.extensions()) {
+                this.parsers.put(ext.toLowerCase(Locale.ROOT), parser);
+            }
+        }
         this.singleFile = Files.isRegularFile(root);
         Path parent = root.getParent();
         this.base = singleFile ? (parent == null ? Path.of("") : parent) : root;
@@ -68,7 +89,8 @@ public final class FileSystemSource implements DocumentSource {
         if (singleFile) {
             return true; // a file named explicitly is indexed whatever its extension
         }
-        return extensions.contains(extension(p));
+        String ext = extension(p);
+        return extensions.contains(ext) || parsers.containsKey(ext);
     }
 
     private static String extension(Path p) {
@@ -78,13 +100,25 @@ public final class FileSystemSource implements DocumentSource {
     }
 
     private Stream<Document> read(Path file) {
+        String id = base.relativize(file).toString().replace('\\', '/');
+        Map<String, String> metadata = new HashMap<>();
+        metadata.put("path", id);
+        metadata.put("filename", file.getFileName().toString());
+        String ext = extension(file);
+        FileParser parser = parsers.get(ext);
+        if (parser != null) {
+            FileParser.Parsed parsed;
+            try {
+                parsed = parser.parse(file);
+            } catch (FileParser.UnreadableFileException e) {
+                onSkip.accept(file, e.getMessage());
+                return Stream.empty();
+            }
+            parsed.metadata().forEach(metadata::putIfAbsent); // a parser cannot override path or filename
+            return Stream.of(new Document(id, parsed.text(), metadata));
+        }
         try {
             String text = Files.readString(file);
-            String id = base.relativize(file).toString().replace('\\', '/');
-            Map<String, String> metadata = new HashMap<>();
-            metadata.put("path", id);
-            metadata.put("filename", file.getFileName().toString());
-            String ext = extension(file);
             if (HTML.contains(ext)) {
                 HtmlToMarkdown.Result html = HtmlToMarkdown.convert(text);
                 text = html.markdown();
@@ -97,7 +131,7 @@ public final class FileSystemSource implements DocumentSource {
             }
             return Stream.of(new Document(id, text, metadata));
         } catch (MalformedInputException e) {
-            onSkip.accept(file);
+            onSkip.accept(file, "not UTF-8");
             return Stream.empty();
         } catch (IOException e) {
             throw new UncheckedIOException(e);

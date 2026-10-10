@@ -8,6 +8,7 @@ import dev.needle.core.chunk.FormatAwareChunker;
 import dev.needle.core.chunk.MarkdownChunker;
 import dev.needle.core.chunk.RecursiveChunker;
 import dev.needle.ingest.FileSystemSource;
+import dev.needle.tika.TikaFileParser;
 import dev.needle.onnx.ModelException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -25,8 +26,8 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 @Command(name = "index", mixinStandardHelpOptions = true,
-        description = "Index a directory (or single file) of text documents. Re-running updates documents by path; "
-                + "add --prune to also remove documents that no longer exist on disk.")
+        description = "Index a directory (or single file) of documents: text, Markdown, HTML, PDF and "
+                + "Office formats. Re-running updates documents by path; add --prune to also remove documents that no longer exist on disk.")
 final class IndexCommand implements Callable<Integer> {
 
     private static final int BATCH_DOCS = 256;
@@ -38,6 +39,11 @@ final class IndexCommand implements Callable<Integer> {
             description = "After indexing, delete indexed documents that were not found in this run. "
                     + "Only use with an index dedicated to this source.")
     boolean prune;
+
+    @Option(names = "--text-only",
+            description = "Only read text formats (txt, md, html, ...); skip PDF, Word, PowerPoint, Excel, "
+                    + "OpenDocument, RTF and EPUB files, which are otherwise read with Apache Tika.")
+    boolean textOnly;
 
     enum ChunkerKind { auto, markdown, recursive }
 
@@ -85,7 +91,8 @@ final class IndexCommand implements Callable<Integer> {
         try (Needle needle = Needle.builder().indexDir(options.indexDir).embedder(embedder)
                 .chunker(chunker()).build();
                 Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
-                        p -> System.err.println("skipped (not UTF-8): " + p)).documents()) {
+                        textOnly ? List.of() : List.of(TikaFileParser.builder().build()),
+                        (file, reason) -> System.err.println("skipped (" + reason + "): " + file)).documents()) {
             // Stream in batches so a large corpus is never held in memory at once.
             Iterator<Document> it = docs.iterator();
             List<Document> batch = new ArrayList<>(BATCH_DOCS);

@@ -103,6 +103,35 @@ size-only behaviour. From Java, pass `new FormatAwareChunker()` (or `MarkdownChu
 by the `format` metadata that `FileSystemSource` sets, so documents from your own sources opt in with
 `format=markdown`.
 
+## PDF and Office documents
+
+`needle index` also reads PDF, Word (`.docx`, `.doc`), PowerPoint, Excel, OpenDocument, RTF and EPUB
+files, with [Apache Tika](https://tika.apache.org/). Their text goes through the same HTML-to-Markdown
+conversion as web pages, so Word heading styles become headings and drive the chunking; PDFs rarely carry
+heading structure and are chunked by size. The document title, author, content type and page count are
+stored as metadata. `--text-only` skips these formats.
+
+Indexing a directory means parsing files nobody vetted, so the parser is conservative. Nothing runs
+outside the JVM: OCR (Tesseract) and Tika's external-program parsers are disabled even if installed, so a
+scanned PDF without a text layer is skipped. Attachments and embedded files are not parsed. Files over 100
+MB are skipped, text beyond 5 million characters is cut (`truncated=true`), and a file that takes longer
+than 60 s is abandoned. Each of these, like a corrupt or encrypted file, is reported and skipped:
+
+```
+skipped (encrypted): reports/q3.pdf
+skipped (unreadable: Missing root object specification in trailer.): scans/broken.pdf
+```
+
+From Java, add `needle-tika` and pass the parser to the source:
+
+```java
+new FileSystemSource(dir, FileSystemSource.DEFAULT_EXTENSIONS,
+        List.of(TikaFileParser.builder().timeout(Duration.ofSeconds(30)).build()),
+        (file, reason) -> log.warn("skipped {}: {}", file, reason));
+```
+
+`needle-tika` is a separate module because Tika, PDFBox and POI are large: about 45 MB of the CLI jar.
+
 ## In-process embeddings (no API key)
 
 `--embedder onnx` runs a real sentence-transformer inside the JVM with ONNX Runtime: no key, no sidecar
@@ -231,15 +260,17 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 
 ## Modules
 
-`needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, `Needle` facade) · `needle-ingest`
-(sources) · `needle-embed` (embedders, remote reranker) · `needle-onnx` (in-process ONNX embedding;
-optional, and the only module with a native dependency) · `needle-eval` (metrics and evaluator) ·
-`needle-cli`.
+`needle-api` (model + SPIs) · `needle-core` (Lucene index, RRF, chunkers, `Needle` facade) ·
+`needle-ingest` (sources, HTML conversion, the `FileParser` hook) · `needle-embed` (embedders, remote
+reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
+native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-eval` (metrics and
+evaluator) · `needle-cli`.
 
 ## Limits
 
 - Vectors up to 1024 dimensions (Lucene HNSW limit).
-- Chunk sizes are in characters, not tokens. Text formats only (txt, md, html, csv, json, ...); PDF and
-  Office documents need the planned Tika parser.
+- Chunk sizes are in characters, not tokens.
+- No OCR: scanned PDFs without a text layer are skipped. Tika parses in-process; a parse that ignores
+  interruption keeps running on a daemon thread after its timeout.
 - `needle-onnx` pins ONNX Runtime 1.23.0, the last release with Intel macOS (`osx-x64`) native
   libraries. CI also runs the current release on Linux, so the pin stays a packaging choice.

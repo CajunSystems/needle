@@ -72,8 +72,9 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 |---|---|
 | `needle-api` | Data model and SPI interfaces. No dependencies. |
 | `needle-core` | `Needle` facade, Lucene index (BM25 + HNSW in one index), RRF, default chunker |
-| `needle-ingest` | Sources and parsers (M1: filesystem text; Tika and connectors later) |
+| `needle-ingest` | Sources, HTML-to-Markdown conversion, and the `FileParser` hook for other formats |
 | `needle-embed` | Embedder implementations and remote-model clients (`HttpReranker`) |
+| `needle-tika` | PDF, Office, OpenDocument, RTF and EPUB via Apache Tika, as Markdown. Optional: ~45 MB of dependencies |
 | `needle-onnx` | In-process inference: WordPiece tokenizer, pinned model cache, `OnnxEmbedder`. Optional, and the only module with a native dependency |
 | `needle-eval` | Labelled-query evaluation: recall@k, nDCG@k, MRR@k, latency percentiles; works with any search function |
 | `needle-cli` | `needle index` / `needle query` / `needle eval` (shaded runnable jar) |
@@ -94,7 +95,26 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
 rerank - *done*; (3a) in-process ONNX **embedder** - *done*; (3b) ONNX cross-encoder reranker - *done*; (4a) structure-aware
-chunking - *done*; (4b) Tika parsing; (4c) query rewriting.
+chunking - *done*; (4b) Tika parsing - *done*; (4c) query rewriting.
+
+Notes from (4b):
+
+- **Tika's XHTML goes through the same HTML-to-Markdown converter**, so Word heading styles drive
+  heading-aware chunking with no Tika-specific chunking code. PDFs rarely carry headings and fall back to
+  size-based chunks.
+- **Parsing is treated as handling untrusted input.** OCR and external-program parsers are excluded
+  (both would launch processes if the tools are installed), embedded documents are not parsed, and size,
+  output and time limits turn pathological files into skips with a reason. A timeout cannot always stop
+  a Tika parser thread; process isolation (Tika's fork parser or tika-server) is the fix if that becomes
+  a problem in practice.
+- **`FileParser` is a small hook in `needle-ingest`, not a new SPI in `needle-api`**: only
+  `FileSystemSource` needs it so far. It becomes an SPI when a second source (S3, git) wants parsers.
+- **Jackson is managed through its BOM** at Tika's version (2.22.1): Tika brought a newer
+  `jackson-core` than our `jackson-databind`, and mixed Jackson versions fail at runtime.
+- **The CLI binds SLF4J and Log4j to no-op loggers**; otherwise every run printed provider warnings.
+  Libraries leave logging to the application.
+- Not measured for retrieval quality: this step makes formats readable rather than changing ranking.
+  Extraction is covered by tests on generated Word, PDF and Excel files.
 
 Notes from (4a):
 
