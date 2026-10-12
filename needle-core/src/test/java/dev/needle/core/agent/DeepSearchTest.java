@@ -119,10 +119,14 @@ class DeepSearchTest {
 
     @Test
     void theLastRoundIsFlaggedAndItsQueriesAreNotSearched() {
-        AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("cache clean", "self update")));
-        new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT.withMaxRounds(2)).search(request("install"));
+        // New queries every round, so only the round limit can stop the search.
+        AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("query " + round)));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT.withMaxRounds(2))
+                .search(request("install"));
 
         assertEquals(List.of(false, true), lastFlags);
+        assertEquals(List.of("search1", "judge1", "search2", "judge2"),
+                r.trace().stages().stream().map(Trace.Stage::name).toList(), "round 2's \"query 2\" is not searched");
     }
 
     @Test
