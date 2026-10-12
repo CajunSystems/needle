@@ -123,8 +123,9 @@ public final class MarkdownLinks {
     public static String slug(String heading) {
         String ascii = Normalizer.normalize(heading, Normalizer.Form.NFKD).replaceAll("\\p{M}", "");
         return ascii.toLowerCase(Locale.ROOT)
-                .replaceAll("[`*_]", "")
-                .replaceAll("[^\\p{L}\\p{N}\\s-]", "")
+                .replaceAll("[`*]", "")                         // code and emphasis markers
+                .replaceAll("(?<![\\p{L}\\p{N}])_+|_+(?![\\p{L}\\p{N}])", "")   // _emphasis_, not UV_CACHE_DIR
+                .replaceAll("[^\\p{L}\\p{N}_\\s-]", "")          // like Python-Markdown's [^\\w\\s-]: keeps _
                 .strip()
                 .replaceAll("[\\s-]+", "-");
     }

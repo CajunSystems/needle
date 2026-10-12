@@ -48,6 +48,8 @@ class LinksTest {
         assertEquals("uvlock", MarkdownLinks.slug("`uv.lock`"));
         assertEquals("python-version-files", MarkdownLinks.slug("Python version files"));
         assertEquals("cafe-creme", MarkdownLinks.slug("Café — crème"));
+        assertEquals("uv_cache_dir", MarkdownLinks.slug("`UV_CACHE_DIR`"), "underscores inside a word are kept");
+        assertEquals("emphasis-here", MarkdownLinks.slug("_Emphasis_ here"), "emphasis underscores are not");
     }
 
     private static Chunk md(String doc, int ordinal, String section, String body) {
