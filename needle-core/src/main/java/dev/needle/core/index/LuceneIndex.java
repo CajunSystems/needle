@@ -25,6 +25,7 @@ import org.apache.lucene.document.StoredField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.document.TextField;
 import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.MultiTerms;
@@ -38,6 +39,7 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
+import org.apache.lucene.search.SearcherFactory;
 import org.apache.lucene.search.SearcherManager;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
@@ -212,7 +214,18 @@ public final class LuceneIndex implements Closeable {
             reader = DirectoryReader.open(dir);
             Map<String, String> commit = reader.getIndexCommit().getUserData();
             String dims = commit.get(COMMIT_DIMS);
-            SearcherManager sm = new SearcherManager(reader, null);
+            // Every reader a refresh opens is checked before it is published, so no search, on any thread, can
+            // see an index rebuilt with other settings in this directory.
+            List<String> opened = settings(commit);
+            SearcherManager sm = new SearcherManager(reader, new SearcherFactory() {
+                @Override
+                public IndexSearcher newSearcher(IndexReader r, IndexReader previous) throws IOException {
+                    if (!settings(((DirectoryReader) r).getIndexCommit().getUserData()).equals(opened)) {
+                        throw replaced(null);
+                    }
+                    return super.newSearcher(r, previous);
+                }
+            });
             return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), commit.get(COMMIT_EMBEDDER),
                     commit.containsKey(COMMIT_LINKS), new StandardAnalyzer());
         } catch (IOException e) {
@@ -277,6 +290,43 @@ public final class LuceneIndex implements Closeable {
     /** Fingerprint of the embedder that built the vectors; null if unknown or lexical-only. */
     public String embedderFingerprint() {
         return embedderFingerprint;
+    }
+
+    /**
+     * Makes commits written since this index was opened visible, for a read-only index that stays open (a
+     * server); a writable index sees its own commits already, so this is a no-op there. Cheap when nothing
+     * changed. If the directory was emptied and rebuilt and the refresh sees the new index, it throws when that
+     * index was built differently (another vector size, embedder or link setting), as its vectors would not
+     * match this index's queries. The check runs before a new searcher is published, so no search on any
+     * thread sees such an index; searches keep the snapshot that was open, as they do after a rebuild Lucene
+     * does not notice.
+     */
+    public void refresh() {
+        if (writer != null) {
+            return;
+        }
+        try {
+            searchers.maybeRefresh();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (org.apache.lucene.store.AlreadyClosedException e) {
+            throw new IllegalStateException("This index is closed.", e);   // not a replaced index
+        } catch (IllegalStateException e) {
+            // Ours from the searcher factory, or Lucene's own when the new index reuses the old segment names;
+            // either way the previous searcher stays in place.
+            throw replaced(e);
+        }
+    }
+
+    /** What a read-only index must keep across refreshes: vector size, embedder fingerprint, link data. */
+    private static List<String> settings(Map<String, String> commit) {
+        return java.util.Arrays.asList(commit.getOrDefault(COMMIT_DIMS, "0"), commit.get(COMMIT_EMBEDDER),
+                Boolean.toString(commit.containsKey(COMMIT_LINKS)));
+    }
+
+    private static IllegalStateException replaced(Throwable cause) {
+        return new IllegalStateException("The index at this directory was replaced by one built differently "
+                + "since it was opened. Reopen it.", cause);
     }
 
     /**

@@ -1,7 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1, M2 and M3 implemented, M4 in progress (see [Milestone status](#milestone-status)).
-Everything after the M4 steps marked done is a proposal.
+**Status:** M1 to M4 implemented (see [Milestone status](#milestone-status)). Everything after M4 is a
+proposal.
 
 ## 1. Goal
 
@@ -96,7 +96,24 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M4 is delivered in steps, eval first:** (1) `deep` mode: an `AgentPolicy` judges each round's passages
 and asks for follow-up searches, under a budget - *done*; (2) `auto`, escalating to `deep` only when the
-fast path looks unsure - *done*; next: (3) an MCP server exposing search as a tool.
+fast path looks unsure - *done*; (3) an MCP server exposing search as a tool - *done*. M4 is complete.
+
+Notes from M4 (3):
+
+- **The official MCP Java SDK** (`io.modelcontextprotocol.sdk`, 2.0.1, Reactor underneath) in its own module,
+  `needle-mcp`, rather than a hand-written JSON-RPC loop: protocol versions (2024-11-05 to 2025-11-25),
+  argument validation against the tool schema and the lifecycle come with it. About 4 MB in the CLI jar.
+- **Two read-only tools, no write tools.** `search` exposes the request options an agent can use well (mode,
+  filters, links, context, grouping, and `depth` when the server has an agent); `read_document` returns a
+  whole document, joined without the heading paths and overlaps chunking repeats, cut at `max_chars` with
+  a note. Results are plain text: the document id, then the passage. Indexing stays with `needle index`.
+- **A long-running read-only index refreshes itself** before each call (`Needle.refresh`), so an indexer
+  can run alongside. If the directory was rebuilt with a different embedder, vector size or link setting
+  and the refresh sees it, calls fail with "reopen it" instead of searching mismatched vectors.
+- **Errors are tool results** (`isError`), so an agent can correct an argument and go on; stdout carries
+  only protocol messages.
+- **Not a quality change, not measured:** it serves the same searches as the CLI. Tested at the protocol
+  level over piped stdio and by hand with the real index and embedder.
 
 Notes from M4 (2):
 

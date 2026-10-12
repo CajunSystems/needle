@@ -297,6 +297,19 @@ class MainTest {
     }
 
     @Test
+    void mcpRefusesAMissingIndexAndAuto(@TempDir Path tmp) throws Exception {
+        String missing = runForStderr(2, "mcp", "-i", tmp.resolve("nope").toString(), "--embedder", "none");
+        assertTrue(missing.contains("No index at"), missing);
+
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        String auto = runForStderr(2, "mcp", "-i", idx, "--embedder", "none", "--auto");
+        assertTrue(auto.contains("start the server with --deep"), auto);
+    }
+
+    @Test
     void contextPrintsTheSurroundingTextAndStrayContextFlagsAreRefused(@TempDir Path tmp) throws Exception {
         Path docs = Files.createDirectories(tmp.resolve("docs"));
         Files.writeString(docs.resolve("a.md"), "# Guide\n\n## Setup\n\nInstall it first.\n\n## Errors\n\nERR_4521 means the disk is full.");

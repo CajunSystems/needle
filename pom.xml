@@ -19,6 +19,7 @@
     <module>needle-onnx</module>
     <module>needle-tika</module>
     <module>needle-anthropic</module>
+    <module>needle-mcp</module>
     <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
@@ -42,6 +43,7 @@
     -->
     <onnxruntime.version>1.23.0</onnxruntime.version>
     <anthropic.version>2.64.0</anthropic.version>
+    <mcp.version>2.0.1</mcp.version>
     <junit.version>5.13.4</junit.version>
   </properties>
 
@@ -114,6 +116,21 @@
         <groupId>dev.needle</groupId>
         <artifactId>needle-tika</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.needle</groupId>
+        <artifactId>needle-mcp</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.modelcontextprotocol.sdk</groupId>
+        <artifactId>mcp-core</artifactId>
+        <version>${mcp.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.modelcontextprotocol.sdk</groupId>
+        <artifactId>mcp-json-jackson2</artifactId>
+        <version>${mcp.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>

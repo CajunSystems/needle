@@ -449,6 +449,31 @@ multi-page questions mostly go deep. Within the multi-page set it picks only a l
 0.903),
 so its value is in the rate, not in finding the few hard queries among hard ones.
 
+## MCP server (for agents)
+
+`needle mcp` serves an index to MCP clients (Claude Code, Claude Desktop, other agents) over stdio, with
+two read-only tools: `search` (query, `top_k`, `mode`, `filters`, `follow_links`, `context`,
+`one_per_document`) and `read_document` (a whole document by the id `search` returned).
+
+```bash
+# Claude Code
+claude mcp add needle -- java -jar /path/to/needle.jar mcp -i /path/to/index --embedder onnx \
+       --describe "the uv documentation"
+```
+
+```json
+{ "mcpServers": { "needle": { "command": "java",
+    "args": ["-jar", "/path/to/needle.jar", "mcp", "-i", "/path/to/index", "--embedder", "onnx"] } } }
+```
+
+The index is opened read-only, so `needle index` can keep updating it; documents indexed while the server
+runs become searchable without a restart. `--describe` tells the agent what the index holds, so it knows
+when to search. With `--deep` (and `ANTHROPIC_API_KEY`), `search` also takes `depth`: `deep` or `auto`
+([Deep search](#deep-search)), chosen by the agent per call. The embedder must be the one that built the
+index, as for `needle query`. A bad argument or a failed call comes back to the agent as a tool error;
+the session goes on. Library use: `new NeedleMcpServer(needle, deepSearchOrNull, version,
+instructions).serve(in, out)` from `needle-mcp`.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),
@@ -485,7 +510,8 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 `needle-ingest` (sources, HTML conversion, the `FileParser` hook) · `needle-embed` (embedders, remote
 reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
 native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-anthropic` (query
-rewriting and deep-search judgements with Claude; optional, needs an API key) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+rewriting and deep-search judgements with Claude; optional, needs an API key) · `needle-mcp` (MCP server
+over stdio; optional) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits
 
