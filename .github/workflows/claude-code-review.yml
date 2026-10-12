@@ -1,6 +1,6 @@
 name: Claude Code Review
 
-# Automatic review on every PR open/push, adapted from the catalyst project's setup.
+# Automatic review on every PR open/push, against CLAUDE.md; adapted from the catalyst project's setup.
 #
 # One direct prompt on one strong model rather than the multi-agent `code-review` plugin: in catalyst that
 # orchestration collapsed silently and still posted "No issues found". A review that can quietly not happen
@@ -50,24 +50,10 @@ jobs:
 
             Review this pull request for correctness. Do not skip the review for any reason.
 
-            1. Read docs/PROPOSAL.md (design principles, quality bar, and the "Notes from" sections that
-               record why each milestone step was built the way it was) and the README sections the change
-               touches. These invariants are the bar:
-               - An index refuses an embedder whose vector size or fingerprint differs from the one that
-                 built it, on writable and read-only opens; indexes from before fingerprints stay
-                 size-checked and are never given one after the fact.
-               - Opening an existing index never writes a commit by itself, and a read-only open takes no lock and
-                 writes nothing.
-               - Failures are explicit: a bad flag, a mismatched index or an API error is a one-line message
-                 and exit 2 in the CLI, never a stack trace, and never a silent fallback that makes a run
-                 look clean (documented fallbacks, such as a refused query rewrite searching the original
-                 query, are the exception).
-               - Parsing treats files as untrusted: OCR and external-process parsers stay excluded, and
-                 size, output and time limits turn pathological files into skips with a reason.
-               - Network calls and models are opt-in (rewriter, rerankers, remote embedders); the default
-                 path needs no key.
-               - Evaluation sets are labelled before the runs they measure, and any quality claim in the
-                 docs states its set, its confidence interval and its caveats.
+            1. Read CLAUDE.md at the repo root. Its "Key invariants" and "Measuring changes" sections are the
+               bar, and its "Architecture" section says where things live. Read the docs/PROPOSAL.md
+               "Notes from" section for any milestone step the change touches: it records why that step
+               was built the way it was.
             2. Get the change with `gh pr view <PR>` and `gh pr diff <PR>`. Read the surrounding code in the
                checkout for anything the diff alone does not settle: callers, the code paths a change
                interacts with, thread-safety and resource-closing assumptions. You are reviewing HEAD COMMIT:
