@@ -266,6 +266,25 @@ class MainTest {
     }
 
     @Test
+    void contextPrintsTheSurroundingTextAndStrayContextFlagsAreRefused(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "# Guide\n\n## Setup\n\nInstall it first.\n\n## Errors\n\nERR_4521 means the disk is full.");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+
+        String out = run(0, "query", "ERR_4521", "-i", idx, "--embedder", "none", "-k", "1", "--context", "neighbours");
+        assertTrue(out.contains("ERR_4521") && out.contains("Install it first"), out);
+
+        for (String[] stray : new String[][] {{"--context-neighbours", "2"}, {"--context-chars", "100"}}) {
+            String err = runForStderr(2, concat(new String[] {"query", "x", "-i", idx, "--embedder", "none"}, stray));
+            assertTrue(err.contains("no effect without --context"), err);
+        }
+        String err = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--context", "section",
+                "--context-neighbours", "2");
+        assertTrue(err.contains("only applies to --context neighbours"), err);
+    }
+
+    @Test
     void aMissingRerankApiKeyProducesAHintNotJustA401(@TempDir Path tmp) throws Exception {
         Path idx = smallIndex(tmp, "--embedder", "none");
         var calls = new java.util.concurrent.atomic.AtomicInteger();

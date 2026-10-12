@@ -143,7 +143,8 @@ class EvaluatorTest {
         assertEquals(1.0, report.metrics().get("answer@2"), 1e-12);
         assertTrue(report.queries().get(0).metrics().containsKey("answer@1"));
         assertEquals(List.of("recall@1", "recall@2", "ndcg@1", "ndcg@2", "mrr@1", "mrr@2", "hit@1", "hit@2",
-                "answer@1", "answer@2"), List.copyOf(report.metrics().keySet()));
+                "chars@1", "chars@2", "answer@1", "answer@2"), List.copyOf(report.metrics().keySet()));
+        assertEquals("Alpha  one".length(), report.metrics().get("chars@1"), 1e-12, "the best chunk of a, per query");
         // The same order when the first query has no answers.
         EvalReport reversed = new Evaluator(List.of(1, 2)).run("t", searcher, List.of(queries.get(1), queries.get(0)),
                 SearchMode.HYBRID);

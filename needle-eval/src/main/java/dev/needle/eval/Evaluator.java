@@ -84,7 +84,7 @@ public final class Evaluator {
 
             List<Hit> best = bestPerDocument(result, maxK);
             List<String> ranked = best.stream().map(h -> h.chunk().docId()).toList();
-            List<String> texts = best.stream().map(h -> h.chunk().text()).toList();
+            List<String> texts = best.stream().map(Hit::text).toList();   // with context, if requested
             results.add(new EvalReport.QueryResult(q.id(), q.query(), ranked, score(ranked, texts, q), ms));
         }
 
@@ -92,8 +92,8 @@ public final class Evaluator {
         // Fixed key order (recall, ndcg, mrr, hit, answer), whichever query happens to come first.
         Map<String, Double> means = new LinkedHashMap<>();
         boolean anyAnswers = queries.stream().anyMatch(q -> !q.answers().isEmpty());
-        for (String family : anyAnswers ? List.of("recall", "ndcg", "mrr", "hit", "answer")
-                : List.of("recall", "ndcg", "mrr", "hit")) {
+        for (String family : anyAnswers ? List.of("recall", "ndcg", "mrr", "hit", "chars", "answer")
+                : List.of("recall", "ndcg", "mrr", "hit", "chars")) {
             ks.forEach(k -> means.put(family + "@" + k, 0.0));
         }
         means.replaceAll((key, zero) -> results.stream().filter(r -> r.metrics().containsKey(key))
@@ -139,6 +139,10 @@ public final class Evaluator {
         }
         for (int k : ks) {
             m.put("hit@" + k, Metrics.hit(ranked, q, k));
+        }
+        for (int k : ks) {
+            // How much text the top k return: more context finds more answers, so read answer@k against it.
+            m.put("chars@" + k, (double) texts.subList(0, Math.min(k, texts.size())).stream().mapToInt(String::length).sum());
         }
         if (!q.answers().isEmpty()) {
             int[] firstRanks = Metrics.firstRanks(texts, q.answers());   // normalised once, for every k
