@@ -56,6 +56,10 @@ final class IndexCommand implements Callable<Integer> {
     EmbedderOptions options;
 
     private Chunker chunker() {
+        return chunker(chunker);
+    }
+
+    static Chunker chunker(ChunkerKind chunker) {
         return switch (chunker) {
             case auto -> new FormatAwareChunker();
             case markdown -> new MarkdownChunker();

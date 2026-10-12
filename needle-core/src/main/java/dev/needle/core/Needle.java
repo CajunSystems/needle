@@ -52,6 +52,7 @@ public final class Needle implements Closeable {
     private final Embedder embedder;
     private final Fuser fuser;
     private final Reranker reranker;
+    private final boolean rerankerConfigured;
     private final QueryRewriter rewriter;
     private final boolean readOnly;
     private final int rerankDepth;
@@ -61,6 +62,7 @@ public final class Needle implements Closeable {
         this.chunker = b.chunker;
         this.fuser = b.fuser;
         this.reranker = b.reranker;
+        this.rerankerConfigured = b.rerankerConfigured;
         this.rewriter = b.rewriter;
         this.readOnly = b.readOnly;
         this.rerankDepth = b.rerankDepth;
@@ -140,6 +142,21 @@ public final class Needle implements Closeable {
         requireWritable();
         documentIds.forEach(index::deleteDocument);
         index.commit();
+    }
+
+    /** Whether the index records links, so {@link SearchRequest#followLinks()} can be used. */
+    public boolean hasLinkData() {
+        return index.hasLinkData();
+    }
+
+    /** Whether a reranker was configured, so {@link SearchRequest#rerank()} has an effect. */
+    public boolean hasReranker() {
+        return rerankerConfigured;
+    }
+
+    /** Whether a query rewriter was configured, so {@link SearchRequest#rewrite()} has an effect. */
+    public boolean hasQueryRewriter() {
+        return rewriter != null;
     }
 
     /**
@@ -345,6 +362,7 @@ public final class Needle implements Closeable {
         private Chunker chunker = new RecursiveChunker();
         private Fuser fuser = new ReciprocalRankFusion();
         private Reranker reranker = Reranker.noop();
+        private boolean rerankerConfigured;
         private QueryRewriter rewriter;
         private boolean readOnly;
         private int rerankDepth = 50;
@@ -394,6 +412,7 @@ public final class Needle implements Closeable {
 
         public Builder reranker(Reranker reranker) {
             this.reranker = reranker;
+            this.rerankerConfigured = reranker != null;
             return this;
         }
 

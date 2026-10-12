@@ -449,6 +449,24 @@ multi-page questions mostly go deep. Within the multi-page set it picks only a l
 0.903),
 so its value is in the rate, not in finding the few hard queries among hard ones.
 
+## HTTP API
+
+`needle serve` serves an index as JSON over HTTP for other languages (the Python client uses it). The full
+reference is [docs/api.md](docs/api.md).
+
+```bash
+needle serve -i ./my-index --embedder onnx                  # read-only, http://127.0.0.1:7700
+curl -s localhost:7700/v1/search -d '{"query": "pin the python version", "top_k": 3}'
+needle serve -i ./my-index --embedder onnx --writable        # also PUT/DELETE /v1/document?id=...
+```
+
+Read-only by default, and a read-only server sees what `needle index` adds while it runs. It binds to
+127.0.0.1; `--host 0.0.0.0` needs `--token` (or `NEEDLE_TOKEN`), after which every request needs
+`Authorization: Bearer <token>`. `--reranker`, `--rewriter` and `--deep` work as for `needle query`; clients
+choose per request (`rerank`, `rewrite`, `depth`). Mistakes come back as `{"error": "..."}` with a 4xx status
+and a message that says what to change, including unknown fields. From Java: `NeedleHttpServer.builder(needle)
+.port(7700).start()` in `needle-server`.
+
 ## MCP server (for agents)
 
 `needle mcp` serves an index to MCP clients (Claude Code, Claude Desktop, other agents) over stdio, with
@@ -511,7 +529,7 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
 native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-anthropic` (query
 rewriting and deep-search judgements with Claude; optional, needs an API key) · `needle-mcp` (MCP server
-over stdio; optional) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+over stdio; optional) · `needle-server` (JSON over HTTP, JDK server; optional) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits
 

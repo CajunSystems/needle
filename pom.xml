@@ -20,6 +20,7 @@
     <module>needle-tika</module>
     <module>needle-anthropic</module>
     <module>needle-mcp</module>
+    <module>needle-server</module>
     <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
@@ -120,6 +121,11 @@
       <dependency>
         <groupId>dev.needle</groupId>
         <artifactId>needle-mcp</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.needle</groupId>
+        <artifactId>needle-server</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

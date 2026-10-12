@@ -1,7 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1 to M4 implemented (see [Milestone status](#milestone-status)). Everything after M4 is a
-proposal.
+**Status:** M1 to M4 implemented, M5 in progress (see [Milestone status](#milestone-status)). Everything
+after the M5 steps marked done is a proposal.
 
 ## 1. Goal
 
@@ -93,6 +93,24 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 | **M5 - ecosystem** | REST/gRPC server, Python client + LangChain/LlamaIndex adapters, Spring Boot starter, more connectors |
 
 ### Milestone status
+
+**M5 is delivered for developers first:** (1) an HTTP API, `needle serve` - *done*; next: (2) a Python
+client that talks to it (and can start a local server), (3) a Spring Boot starter. OCR (Docling and similar)
+comes after.
+
+Notes from M5 (1):
+
+- **The JDK's HTTP server and Jackson, nothing new:** a virtual thread per request, `needle-server` depends
+  only on core and ingest. JSON with `snake_case` fields, versioned under `/v1/`, documented in
+  `docs/api.md`.
+- **Developer-facing errors:** unknown fields are named (and the known ones listed), an explicit `rerank`,
+  `rewrite` or `depth` the server cannot honour is refused, wrong methods and paths say what exists. 4xx for
+  the caller's mistakes, 409 when the index cannot serve the request as it stands.
+- **Safe defaults:** read-only unless `--writable`; loopback only unless a token is set; constant-time token
+  comparison; 16 MB body limit. A read-only server refreshes before each request (as the MCP server does),
+  so `needle index` can run alongside it.
+- **Not a quality change, not measured.** Tested over real HTTP (`NeedleHttpServerTest`) and by hand against
+  the uv index, including a clean stop on SIGTERM that releases the index lock.
 
 **M4 is delivered in steps, eval first:** (1) `deep` mode: an `AgentPolicy` judges each round's passages
 and asks for follow-up searches, under a budget - *done*; (2) `auto`, escalating to `deep` only when the
