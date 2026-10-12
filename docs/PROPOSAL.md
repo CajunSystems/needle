@@ -1,6 +1,6 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1 and M2 implemented (see [Milestone status](#milestone-status)). Everything after M2 is a
+**Status:** M1, M2 and M3 implemented (see [Milestone status](#milestone-status)). Everything after M3 is a
 proposal.
 
 ## 1. Goal
@@ -86,7 +86,7 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 |---|---|
 | **M1 - useful core** | Lucene hybrid index, RRF, recursive chunker, metadata filters, upsert/delete, OpenAI-compatible + offline embedders, CLI, search trace |
 | **M2 - quality** | Reranker SPI + ONNX cross-encoder, **ONNX in-process embedder** (zero-key semantic default), eval harness (recall@k, nDCG, MRR), query rewriting, structure-aware (Markdown/HTML) chunking, Tika parsing |
-| **M3 - graph** | Hierarchy + link graph, neighbour expansion, then optional LLM entity extractor |
+| **M3 - graph** | Hierarchy + link graph, neighbour expansion; an LLM entity extractor was measured and deferred |
 | **M4 - agent** | `fast`/`deep`/`auto` modes, sufficiency judge, budgets, MCP server |
 | **M5 - ecosystem** | REST/gRPC server, Python client + LangChain/LlamaIndex adapters, Spring Boot starter, more connectors |
 
@@ -94,8 +94,47 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M3 is delivered in steps, eval first:** (1) multi-page eval set and `answer@k` - *done*; (2) context
 per hit (neighbours, section) - *done*; (3) following links between pages - *done*; (4) incoming links and
-the document/section hierarchy as ranking signals - *measured, not shipped* (see below); next: the optional
-LLM entity extractor, which has to beat these baselines on the multi-page set.
+the document/section hierarchy as ranking signals - *measured, not shipped* (see below); (5) an LLM entity
+extractor - *prototyped and measured, deferred* (see below). M3 closes with context and link-following.
+
+Notes from M3 (5), entities:
+
+- **Prototype, not a module:** Haiku 5.5 extracted up to 15 canonical entities per chunk (commands, flags,
+  files, settings, named concepts) for all 821 chunks of the uv docs (368k input / 97k output tokens). At
+  search time the top 10 candidates' entities, weighted by IDF, ranked the chunks of *other* pages that
+  share them, as one more RRF list at 0.25 (the links weight, reused, not tuned). The control was the same
+  list built from backticked identifiers in the text, which needs no LLM.
+- **Neither moved ranking.** HYBRID nDCG@10, difference to the same search without the entity list
+  (paired bootstrap 95% CI; queries better / worse). Baselines: HYBRID 0.828 single-page, 0.788
+  multi-page; HYBRID with links 0.888 and 0.831 (the "links on" rows are measured against these).
+
+  | | single-page (35 q) | multi-page (29 q) |
+  |---|---|---|
+  | LLM entities | -0.003 [-0.009, +0.002], 1 / 2 | -0.000 [-0.010, +0.012], 2 / 6 |
+  | LLM entities, links on | -0.003 [-0.008, +0.001], 2 / 2 | +0.003 [-0.006, +0.014], 2 / 4 |
+  | backtick control | -0.002 [-0.008, +0.002], 1 / 2 | -0.005 [-0.013, +0.003], 1 / 5 |
+  | backtick control, links on | -0.002 [-0.006, +0.001], 1 / 2 | -0.002 [-0.009, +0.003], 1 / 5 |
+
+  LLM entities against the control, same condition: single-page -0.001 [-0.002, +0.000] (0 / 1) and
+  -0.001 [-0.002, +0.000] with links (1 / 2); multi-page +0.005 [-0.005, +0.018] (3 / 3) and +0.005
+  [+0.000, +0.015] with links (1 / 0). On the multi-page set the LLM's entities are about half a point of
+  nDCG@10 better than regex-found identifiers (up to 1.8 points within the CIs); on the single-page set
+  they are no better. Neither beats the search without the list. answer@10 did not change. The
+  list does contribute (it brings pages such as the features overview into a top 10), but the pages that
+  share a candidate's entities are mostly already found by BM25 and vectors, which match those same
+  names. The sets are small and self-labelled, on one corpus.
+- **To reproduce:** the prompt asked for "the specific things [the passage] is about or refers to, such as
+  tools, commands, command-line flags, files, environment variables, settings, packages, standards and
+  named concepts", by canonical name, at most 15, as a JSON array; entities were lowercased except
+  all-caps names. The control took inline code spans of up to 40 characters outside fenced blocks. At search
+  time (prototype code, not in the repository): each entity of the top 10 fused candidates got the weight
+  log(chunks / chunks containing it), summed over the candidates that have it; every chunk of another page
+  scored the sum of the weights of the entities it shares; the 50 best formed the list, fused at 0.25
+  after the other lists (and after the links list, when on).
+- **Deferred:** the plugin (SPI, index fields, extraction cache, CLI) would be substantial work with no
+  measured gain on this corpus. Entities may still pay off where text matching cannot connect pages
+  (aliases, entities across languages, tables), and for corpus-level questions, which these sets do not
+  ask; a set with such questions would come first.
 
 Notes from M3 (4), two graph signals that did not earn a place:
 
