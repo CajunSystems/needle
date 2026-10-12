@@ -72,7 +72,8 @@ jobs:
                checkout for anything the diff alone does not settle: callers, the code paths a change
                interacts with, thread-safety and resource-closing assumptions. You are reviewing HEAD COMMIT:
                if `gh pr view <PR> --json headRefOid` reports a different commit, a newer push has landed;
-               post a one-line comment saying this review was superseded, and stop.
+               post a one-line comment saying this review was superseded, ending with the line
+               `<!-- needle-claude-review -->`, and stop.
             3. Look for real defects: incorrect logic, races, a resource left open (index locks, native ONNX
                sessions, HTTP clients), a path that corrupts or mislabels an index, a broken invariant above,
                missing handling for a case the change itself introduces, a metric or eval that does not
@@ -85,7 +86,8 @@ jobs:
             6. ALWAYS finish with exactly one summary comment via `gh pr comment <PR> --body ...`, even when
                there are no findings. It must list the files you actually read, the number of confirmed
                findings with a one-line summary of each, and a verdict. Say plainly that you did not build
-               or run anything.
+               or run anything. End the comment with the line `<!-- needle-claude-review -->` exactly:
+               the workflow checks for it.
           claude_args: |
             --model claude-opus-5-5
             --max-turns 80
@@ -93,15 +95,16 @@ jobs:
 
       # The action can skip itself and still succeed (no token, no app access, or a workflow file that
       # differs from the default branch's, as on the PR that adds or changes this workflow). Every real
-      # run posts at least one comment (the summary, or "superseded"), so no comment means no review.
+      # run posts a summary or "superseded" comment carrying the marker below, so none means no review.
+      # Only marked comments count: an @claude reply (claude.yml) comes from the same bot.
       - name: Fail if no review was posted
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           posted=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json comments \
-            --jq "[.comments[] | select(.createdAt >= \"$REVIEW_STARTED\")] | length")
+            --jq "[.comments[] | select(.createdAt >= \"$REVIEW_STARTED\" and (.body | contains(\"<!-- needle-claude-review -->\")))] | length")
           if [ "$posted" -eq 0 ]; then
-            echo "::error::The Claude review posted no comment, so no review happened. See the 'Run Claude Code Review' step log."
+            echo "::error::The Claude review posted no summary comment, so no review happened. See the 'Run Claude Code Review' step log."
             exit 1
           fi
