@@ -93,7 +93,11 @@ public final class ContextExpander {
         return -1;
     }
 
-    static String join(List<Chunk> chunks) {
+    /**
+     * Consecutive chunks of one document as one text, without what chunking repeats: a heading path shared
+     * with the chunk before, and a chunker's overlap. Linear in the number of chunks.
+     */
+    public static String join(List<Chunk> chunks) {
         StringBuilder out = new StringBuilder(chunks.get(0).text());
         String previousHead = firstLine(chunks.get(0).text());
         for (Chunk c : chunks.subList(1, chunks.size())) {
@@ -123,7 +127,7 @@ public final class ContextExpander {
         int max = Math.min(MAX_OVERLAP, Math.min(previous.length(), next.length()));
         String tail = previous.subSequence(previous.length() - max, previous.length()).toString();
         for (int len = max; len >= MIN_OVERLAP; len--) {
-            if (tail.endsWith(next.substring(0, len))) {
+            if (tail.regionMatches(max - len, next, 0, len)) {   // compared in place, no copy per length
                 return len;
             }
         }

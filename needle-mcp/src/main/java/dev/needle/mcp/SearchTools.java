@@ -123,11 +123,8 @@ final class SearchTools {
         if (chunks.isEmpty()) {
             throw new IllegalArgumentException("no document " + document + " in the index");
         }
-        // The whole document, from its first chunk outward, joined without the repetition chunking adds.
-        ContextExpander expander = new ContextExpander(id -> chunks);
-        Hit first = new Hit(chunks.get(0), 0, Map.of());
-        String whole = expander.expand(List.of(first), HitContext.neighbours(chunks.size())
-                .withMaxChars(Integer.MAX_VALUE)).get(0).text();
+        // Joined once, in one pass; growing it chunk by chunk (as context does) is quadratic in the chunks.
+        String whole = ContextExpander.join(chunks);
         if (whole.length() <= maxChars) {
             return document + "\n\n" + whole;
         }

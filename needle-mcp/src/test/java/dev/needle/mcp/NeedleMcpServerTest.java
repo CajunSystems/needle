@@ -106,6 +106,21 @@ class NeedleMcpServerTest {
         assertEquals("no document nope.md in the index", message(() -> tools.read(Map.of("document", "nope.md"))));
     }
 
+    @Test
+    void aLargeDocumentIsReadInLinearTime() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 12_000; i++) {
+            big.append("Paragraph ").append(i).append(" talks about caching and locking in some detail.\n\n");
+        }
+        writer.index(new Document("big.txt", big.toString()));   // ~670k characters, ~700 chunks
+        SearchTools tools = new SearchTools(needle, null);
+        long start = System.nanoTime();
+        String out = tools.read(Map.of("document", "big.txt", "max_chars", 1000));
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(out.contains("[cut at 1000 of "), out.substring(out.length() - 120));
+        assertTrue(ms < 3_000, "took " + ms + " ms (growing chunk by chunk takes tens of seconds here)");
+    }
+
     private static String message(Runnable r) {
         return assertThrows(IllegalArgumentException.class, r::run).getMessage();
     }
