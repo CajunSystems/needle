@@ -104,12 +104,20 @@ Notes from M3 (5), entities:
   search time the top 10 candidates' entities, weighted by IDF, ranked the chunks of *other* pages that
   share them, as one more RRF list at 0.25 (the links weight, reused, not tuned). The control was the same
   list built from backticked identifiers in the text, which needs no LLM.
-- **Neither moved ranking.** HYBRID nDCG@10 with the LLM entities: -0.003 [-0.009, +0.002] single-page,
-  -0.000 [-0.010, +0.012] multi-page; with links on as well, -0.003 and +0.003 [-0.006, +0.014]. The
-  backtick control was within 0.003 of it everywhere (-0.002 to -0.005, CIs across 0); answer@10 did not
-  change. The list does contribute (it brings pages such as the features overview into a top 10), but the
-  pages that share a candidate's entities are mostly already found by BM25 and vectors, which match those
-  same names.
+- **Neither moved ranking.** HYBRID nDCG@10 (paired bootstrap 95% CI; queries better / worse):
+
+  | | single-page (35 q) | multi-page (29 q) |
+  |---|---|---|
+  | LLM entities | -0.003 [-0.009, +0.002], 1 / 2 | -0.000 [-0.010, +0.012], 2 / 6 |
+  | LLM entities, links on | -0.003 [-0.008, +0.001], 2 / 2 | +0.003 [-0.006, +0.014], 2 / 4 |
+  | backtick control | -0.002 [-0.008, +0.002], 1 / 2 | -0.005 [-0.013, +0.003], 1 / 5 |
+  | backtick control, links on | -0.002 [-0.006, +0.001], 1 / 2 | -0.002 [-0.009, +0.003], 1 / 5 |
+
+  Every CI crosses 0, and the LLM entities and the control are within 0.008 of each other (+0.003 against
+  -0.005 at most); answer@10 did not change. The list does contribute (it brings pages such as the
+  features overview into a top 10), but the pages that share a candidate's entities are mostly already
+  found by BM25 and vectors, which match those same names. The sets are small and self-labelled, on one
+  corpus.
 - **Deferred:** the plugin (SPI, index fields, extraction cache, CLI) would be substantial work with no
   measured gain on this corpus. Entities may still pay off where text matching cannot connect pages
   (aliases, entities across languages, tables), and for corpus-level questions, which these sets do not
