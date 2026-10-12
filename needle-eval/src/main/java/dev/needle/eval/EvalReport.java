@@ -17,7 +17,7 @@ public record EvalReport(String label, int queryCount, Map<String, Double> metri
 
     /**
      * @param ranked  distinct document ids, best first, truncated to the largest k
-     * @param metrics this query's metric values, same keys as the report
+     * @param metrics this query's metric values: the report's keys, except {@code answer@k} for a query without answers
      */
     public record QueryResult(String id, String query, List<String> ranked, Map<String, Double> metrics,
                               double latencyMs) {}
