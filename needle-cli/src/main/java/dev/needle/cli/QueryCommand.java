@@ -5,9 +5,11 @@ import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
+import dev.needle.api.spi.AgentPolicy;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
+import dev.needle.core.agent.DeepSearch;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,12 +55,16 @@ final class QueryCommand implements Callable<Integer> {
     @Mixin
     ContextOptions context;
 
+    @Mixin
+    AgentOptions agent;
+
     @Override
     public Integer call() {
         try {
             return search();
         } catch (IllegalStateException | IllegalArgumentException | dev.needle.embed.RerankException
-                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException e) {
+                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException
+                | dev.needle.anthropic.AgentException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (java.io.UncheckedIOException e) {
@@ -74,6 +80,7 @@ final class QueryCommand implements Callable<Integer> {
         }
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        agent.validate();
         HitContext hitContext = context.build();
         Embedder embedder = options.build();
         QueryRewriter built = rewriter.build();
@@ -83,11 +90,22 @@ final class QueryCommand implements Callable<Integer> {
             rewrites.add(r);
             return r;
         };
+        AgentPolicy policy = agent.build();
+        List<String> judgements = new ArrayList<>();
+        AgentPolicy recordingPolicy = policy == null ? null : (q, passages, round, last) -> {
+            AgentPolicy.Decision d = policy.judge(q, passages, round, last);
+            judgements.add(d == AgentPolicy.Decision.ABSTAIN ? "round " + round + ": no judgement (refused or cut off)"
+                    : "round " + round + ": kept " + d.keep().size() + " of " + passages.size()
+                            + (d.sufficient() ? ", sufficient" : "")
+                            + (d.queries().isEmpty() || last ? "" : ", next: " + String.join(" | ", d.queries())));
+            return d;
+        };
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
                 .queryRewriter(recording).readOnly(true).build()) {
-            SearchResult result =
-                    needle.search(new SearchRequest(query, topK, mode, filters).withContext(hitContext)
-                            .withFollowLinks(links));
+            SearchRequest request = new SearchRequest(query, topK, mode, filters).withContext(hitContext)
+                    .withFollowLinks(links);
+            SearchResult result = recordingPolicy == null ? needle.search(request)
+                    : new DeepSearch(needle, recordingPolicy, agent.budget()).search(request);
             int i = 1;
             for (Hit hit : result.hits()) {
                 System.out.printf("%d. %s  (score %.4f%s)%n", i++, hit.chunk().metadata().getOrDefault("path",
@@ -105,6 +123,7 @@ final class QueryCommand implements Callable<Integer> {
                         System.out.println("  hyde: " + snippet(r.hypotheticalAnswer()));
                     }
                 });
+                judgements.forEach(j -> System.out.println("  deep " + j));
                 result.trace().stages().forEach(s -> System.out.printf("  %-14s %6.1f ms  %d results%n",
                         s.name(), s.elapsed().toNanos() / 1e6, s.resultCount()));
             }
@@ -112,6 +131,7 @@ final class QueryCommand implements Callable<Integer> {
             EmbedderOptions.release(embedder);
             rerank.release();
             rewriter.release();
+            agent.release();
         }
         return 0;
     }

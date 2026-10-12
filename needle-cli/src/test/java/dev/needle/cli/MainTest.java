@@ -266,6 +266,23 @@ class MainTest {
     }
 
     @Test
+    void deepSettingsWithoutDeepAreRefused(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        Path q = queries(tmp, "{\"query\": \"alpha\", \"relevant\": [\"a.md\"]}\n");
+
+        for (String[] stray : new String[][] {{"--deep-model", "m"}, {"--deep-rounds", "2"}, {"--deep-corpus", "docs"}}) {
+            for (String cmd : new String[] {"query", "eval"}) {
+                String target = cmd.equals("query") ? "x" : q.toString();
+                String[] args = concat(new String[] {cmd, target, "-i", idx, "--embedder", "none"}, stray);
+                assertTrue(runForStderr(2, args).contains("no effect without --deep"), cmd + " " + stray[0]);
+            }
+        }
+    }
+
+    @Test
     void contextPrintsTheSurroundingTextAndStrayContextFlagsAreRefused(@TempDir Path tmp) throws Exception {
         Path docs = Files.createDirectories(tmp.resolve("docs"));
         Files.writeString(docs.resolve("a.md"), "# Guide\n\n## Setup\n\nInstall it first.\n\n## Errors\n\nERR_4521 means the disk is full.");

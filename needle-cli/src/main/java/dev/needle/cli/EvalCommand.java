@@ -2,9 +2,12 @@ package dev.needle.cli;
 
 import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
+import dev.needle.api.spi.AgentPolicy;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
+import dev.needle.core.agent.CachingAgentPolicy;
+import dev.needle.core.agent.DeepSearch;
 import dev.needle.core.rewrite.CachingQueryRewriter;
 import dev.needle.embed.CachingEmbedder;
 import dev.needle.eval.EvalQuery;
@@ -15,7 +18,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
@@ -69,6 +74,9 @@ final class EvalCommand implements Callable<Integer> {
     @Mixin
     ContextOptions context;
 
+    @Mixin
+    AgentOptions agent;
+
     @Override
     public Integer call() {
         if (!Files.isDirectory(options.indexDir)) {
@@ -78,7 +86,8 @@ final class EvalCommand implements Callable<Integer> {
         try {
             return evaluate();
         } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException
-                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException e) {
+                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException
+                | dev.needle.anthropic.AgentException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {
@@ -93,6 +102,7 @@ final class EvalCommand implements Callable<Integer> {
 
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        agent.validate();
         context.build(); // validate flags before loading anything
         Embedder embedder = options.build();
         try {
@@ -101,6 +111,7 @@ final class EvalCommand implements Callable<Integer> {
             EmbedderOptions.release(embedder);
             rerank.release();
             rewriter.release();
+            agent.release();
         }
     }
 
@@ -108,6 +119,14 @@ final class EvalCommand implements Callable<Integer> {
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         QueryRewriter built = rewriter.build();
         QueryRewriter rewrites = built == null ? null : new CachingQueryRewriter(built, 100_000);
+        AgentPolicy policy = agent.build();
+        int[] judgements = {0};
+        AgentPolicy counting = policy == null ? null : (q, passages, round, last) -> {
+            judgements[0]++;
+            return policy.judge(q, passages, round, last);
+        };
+        // Deep columns are measured once, without warm-up: every pass would pay for the API calls again.
+        Evaluator deepEvaluator = new Evaluator(ks, 0);
         List<EvalReport> reports = new ArrayList<>();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)
                 .queryRewriter(rewrites).readOnly(true).build()) {
@@ -154,6 +173,11 @@ final class EvalCommand implements Callable<Integer> {
                 HitContext hitContext = context.build();
                 for (boolean rewrite : rewrites == null ? List.of(false) : List.of(false, true)) {
                     for (boolean withLinks : links ? List.of(false, true) : List.of(false)) {
+                        // A deep column and its +context twin share cached judgements, and only they do: a deep
+                        // search strips context, so the twin sees the same passages and must get the same
+                        // judgements rather than a second set that varies on its own. Other columns call the
+                        // API afresh, so each one's call count and latency are its own.
+                        Map<Boolean, AgentPolicy> judged = new HashMap<>();
                         for (boolean withContext : context.enabled() ? List.of(false, true) : List.of(false)) {
                             Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite)
                                     .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
@@ -162,6 +186,22 @@ final class EvalCommand implements Callable<Integer> {
                             reports.add(evaluator.run(label, searcher, queries, mode, false));
                             if (rerank.enabled()) {
                                 reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                            }
+                            if (counting != null) {
+                                for (boolean reranked : rerank.enabled() ? List.of(false, true) : List.of(false)) {
+                                    DeepSearch deep = new DeepSearch(needle, judged.computeIfAbsent(reranked,
+                                            r -> new CachingAgentPolicy(counting, 100_000)), agent.budget());
+                                    Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
+                                            .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
+                                    String deepLabel = label + (reranked ? "+rerank" : "") + "+deep";
+                                    int before = judgements[0];
+                                    reports.add(deepEvaluator.run(deepLabel, deepSearcher, queries, mode, reranked));
+                                    int calls = judgements[0] - before;
+                                    notes.add(calls > 0 || !withContext
+                                            ? String.format("%s: %.2f judgements/query (each one API call), latency "
+                                                    + "includes them", deepLabel, calls / (double) queries.size())
+                                            : deepLabel + ": the same judgements as without context (latency excludes them)");
+                                }
                             }
                         }
                     }

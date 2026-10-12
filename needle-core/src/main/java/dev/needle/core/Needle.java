@@ -142,6 +142,11 @@ public final class Needle implements Closeable {
         index.commit();
     }
 
+    /** Every chunk of one document, in order; empty if no such document. */
+    public List<Chunk> documentChunks(String documentId) {
+        return index.documentChunks(documentId);
+    }
+
     public long chunkCount() {
         return index.chunkCount();
     }

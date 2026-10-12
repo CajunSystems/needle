@@ -16,7 +16,8 @@ public record Trace(List<Stage> stages) {
 
     /**
      * @param name stage name, e.g. {@code rewrite}, {@code embed} (query embedding), {@code lexical},
-     *             {@code semantic}, {@code fusion}, {@code rerank}
+     *             {@code semantic}, {@code fusion}, {@code rerank}; a deep search records {@code searchN} (new
+     *             passages found in round N) and {@code judgeN} (passages kept after it)
      */
     public record Stage(String name, Duration elapsed, int resultCount) {}
 }

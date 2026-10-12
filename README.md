@@ -356,6 +356,65 @@ Recall and nDCG are unchanged by construction (context is added after ranking). 
 about even (`neighbours(1)` capped at 2,000 characters returns 7,917 characters for 0.684, against
 `section()`'s 7,696 for 0.672), so choose by how much text the reader can take. It costs about 4 ms per query here.
 
+## Deep search
+
+For questions whose answer is spread over several pages, `DeepSearch` (in `needle-core`, with a policy
+from `needle-anthropic`) searches, lets Claude judge what was found, and searches again for what is
+missing: up to 3 rounds, each one API call. Claude keeps the passages that help answer the question, and
+those lead the results, most useful first; everything else found follows in fused order.
+
+```bash
+export ANTHROPIC_API_KEY=...
+needle query "how do I make CI builds reproducible and fast" --embedder onnx --deep --explain
+needle eval queries.jsonl --embedder onnx --modes HYBRID --deep      # adds MODE+deep columns
+```
+
+```java
+try (AnthropicAgentPolicy policy = AnthropicAgentPolicy.builder()        // claude-haiku-5-5, low effort
+        .corpus("the documentation of uv, a Python package manager")     // optional, helps follow-up queries
+        // .model(AnthropicAgentPolicy.OPUS)                              // judged no better here, slower
+        .build()) {
+    DeepSearch deep = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT);  // 3 rounds, 60 s
+    SearchResult result = deep.search(SearchRequest.of(question).withFollowLinks(true));
+}
+```
+
+Every search in it is an ordinary search with the request's settings (mode, filters, links, reranking,
+grouping); `withContext` is applied once, to the final hits. `--explain` prints each round's judgement and
+follow-up queries; a kept hit has a `kept` entry in `Hit.stageRanks`. `--deep-rounds` caps the rounds,
+`--deep-model claude-opus-5-5` switches model. In `eval`, `+context+deep` columns reuse the judgements of
+the matching `+deep` column, so the two differ only in the text returned. A refused or cut-off judgement ends the search with what it
+has found; API and network errors fail it.
+
+On the uv sets, HYBRID with Haiku 5.5 (paired bootstrap 95% CIs, queries better / worse; multi-page from
+the released code, single-page from a build that differed only in the trace and in stopping when every
+follow-up query was a repeat):
+
+| | multi-page set (29) | single-page set (35) |
+|---|---|---|
+| nDCG@10 | 0.788 -> 0.917, +0.129 [+0.061, +0.206], 19 / 3 | 0.828 -> 0.960, +0.132 [+0.056, +0.208], 17 / 2 |
+| `answer@10` | 0.486 -> 0.713, +0.227 [+0.112, +0.351], 13 / 1 | - |
+| recall@10 | 0.917 -> 0.957, +0.040 [+0.000, +0.086], 3 / 0 | 0.976 -> 0.990, +0.014 [+0.000, +0.043], 1 / 0 |
+| API calls per query | 1.9 | 1.7 |
+| latency p50 / p95 | 3.4 s / 6.4 s (fast path: 5 ms) | 3.5 s / 5.7 s |
+
+LLM judgements vary from run to run: three runs on the multi-page set gave nDCG@10 0.942, 0.933 and 0.917
+and `answer@10` 0.675, 0.739 and 0.713 (the table shows the last). The text returned stays the same size
+(`chars@10` 7,300 against 7,218), so the answer gain is better passages, not more text. Where it comes
+from, on the multi-page set (first run):
+
+- **Judging alone** (`--deep-rounds 1`, Claude reorders the first search) gives nDCG@10 0.861 (+0.073
+  [+0.016, +0.128] over HYBRID) and leaves `answer@10` at 0.486. **The follow-up searches** add the rest
+  (+0.081 [+0.025, +0.150] nDCG@10, +0.190 `answer@10`): they find the pages the first search missed.
+  The local cross-encoder (`--reranker onnx`) scored 0.752 (-0.036 [-0.110, +0.034]).
+- **With `--links`** too: nDCG@10 0.953, `answer@10` 0.750 (+0.075 [+0.011, +0.161] over deep alone).
+- **Opus 5.5** judged no better: nDCG@10 0.944 (+0.002 [-0.032, +0.044] over Haiku) and 0.956 on the
+  single-page set (-0.003 [-0.043, +0.033]), at p50 4.7 s.
+
+Caveats: small sets, labelled by the author with an LLM's help; Claude knows uv, though it is told to judge
+from the passages alone; one corpus. Seconds per query and an API call per round make this an opt-in for
+research-style questions, not the default path.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),
@@ -392,7 +451,7 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 `needle-ingest` (sources, HTML conversion, the `FileParser` hook) · `needle-embed` (embedders, remote
 reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
 native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-anthropic` (query
-rewriting with Claude; optional, needs an API key) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+rewriting and deep-search judgements with Claude; optional, needs an API key) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits
 
