@@ -93,8 +93,31 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 ### Milestone status
 
 **M3 is delivered in steps, eval first:** (1) multi-page eval set and `answer@k` - *done*; (2) context
-per hit (neighbours, section) - *done*; (3) following links between pages - *done*; next: the
-document/section hierarchy and incoming links as graph edges.
+per hit (neighbours, section) - *done*; (3) following links between pages - *done*; (4) incoming links and
+the document/section hierarchy as ranking signals - *measured, not shipped* (see below); next: the optional
+LLM entity extractor, which has to beat these baselines on the multi-page set.
+
+Notes from M3 (4), two graph signals that did not earn a place:
+
+- **Incoming links** (the pages that link to the best candidates, as one more RRF list at the same 0.25 as
+  outgoing links, the chunk holding the link, at most 1 or 3 linking pages per candidate page) **lowered
+  ranking quality.** HYBRID with outgoing links as the baseline, nDCG@10 with 1 per page: single-page
+  0.888 -> 0.841 (-0.046 [-0.084, -0.013]; 1 query better, 10 worse), multi-page 0.831 -> 0.799
+  (-0.032 [-0.062, -0.005]; 2 better, 7 worse); with 3 per page -0.038 [-0.081, -0.004] (3/8) and
+  -0.029 [-0.057, -0.004] (3/7). answer@10 on the multi-page set did not move (+0.003 [-0.052, +0.060]).
+  LEXICAL and SEMANTIC fell too. A page that links to the answer mentions the topic in passing; it is
+  rarely an answer itself. The weight was not tuned: only a weight lower than 0.25 could make the list
+  harmless, and harmless is not a reason to ship it.
+- **Parent evidence from the hierarchy** (rank each document, or each section, by the summed fused score of
+  its candidate chunks and add that order as a 0.25 list) **changed nothing measurable.** HYBRID nDCG@10,
+  by document: +0.003 [-0.005, +0.012] single-page (3/2), +0.009 [-0.000, +0.024] multi-page (3/1); by
+  section: +0.000 and +0.002 [-0.006, +0.009]. Grouping by document already takes each page's best chunk,
+  and on pages this size one strong chunk is the evidence. The hierarchy stays in use where it did help:
+  section context per hit (M3 (2)) and anchors landing on sections (M3 (3)).
+- Both are 29- and 35-query self-labelled sets on one corpus; a null or negative result here does not rule
+  either signal out on a corpus with a different link structure, and the code to retry them is small.
+  What shipped from this step is a fix found on the way: a long links list no longer counts as "a
+  retriever has more", which could make a grouped search fetch deeper once for nothing.
 
 Notes from M3 (3):
 

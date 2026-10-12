@@ -123,6 +123,37 @@ class LinksTest {
     }
 
     @Test
+    void manyLinkedSectionsDoNotMakeAGroupedSearchFetchDeeper() {
+        int[] fuses = {0};
+        dev.needle.core.fusion.ReciprocalRankFusion rrf = new dev.needle.core.fusion.ReciprocalRankFusion();
+        dev.needle.api.spi.Fuser counting = (lists, limit) -> {
+            fuses[0]++;
+            return rrf.fuse(lists, limit);
+        };
+        // One matching page links to 60 sections of another: the links list is longer than the retrievers'
+        // pool (50), yet grouped by page there are only two documents, fewer than the 10 asked for.
+        StringBuilder hub = new StringBuilder("# Hub\n\n");
+        StringBuilder target = new StringBuilder("# Target\n\n");
+        for (int i = 0; i < 60; i++) {
+            hub.append("[alpha ").append(i).append("](target.md#s").append(i).append(")\n");
+            target.append("## S").append(i).append("\n\n").append("zzz ".repeat(300)).append("\n\n");   // a chunk each
+        }
+        try (Needle n = Needle.builder().chunker(new MarkdownChunker(new dev.needle.core.chunk.RecursiveChunker(2000, 0)))
+                .fuser(counting).build()) {
+            n.indexAll(List.of(new Document("hub.md", hub.toString(), Map.of("format", "markdown")),
+                    new Document("target.md", target.toString(), Map.of("format", "markdown"))));
+            fuses[0] = 0;
+            SearchResult r = n.search(SearchRequest.of("alpha").withMode(SearchMode.LEXICAL).withTopK(10)
+                    .withGroupByDocument(true).withFollowLinks(true));
+            assertEquals(2, r.hits().size());
+            assertTrue(r.hits().stream().anyMatch(h -> h.stageRanks().containsKey("links")), r.hits().toString());
+            // One round: fused once, then again with the links list. The lexical list (fewer than 50 chunks)
+            // had nothing more to give, so the long links list must not cause a second round.
+            assertEquals(2, fuses[0]);
+        }
+    }
+
+    @Test
     void searchFollowsLinksAndAnOldIndexRefusesTo(@TempDir Path dir) {
         try (Needle n = Needle.builder().chunker(new FormatAwareChunker()).build()) {
             n.indexAll(List.of(
