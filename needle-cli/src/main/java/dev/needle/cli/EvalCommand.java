@@ -18,7 +18,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import picocli.CommandLine.Command;
@@ -119,12 +121,10 @@ final class EvalCommand implements Callable<Integer> {
         QueryRewriter rewrites = built == null ? null : new CachingQueryRewriter(built, 100_000);
         AgentPolicy policy = agent.build();
         int[] judgements = {0};
-        // Cached by exact inputs: the +context column sees the same passages as the column without context
-        // (a deep search strips it) and must get the same judgements, not a second set that varies on its own.
-        AgentPolicy counting = policy == null ? null : new CachingAgentPolicy((q, passages, round, last) -> {
+        AgentPolicy counting = policy == null ? null : (q, passages, round, last) -> {
             judgements[0]++;
             return policy.judge(q, passages, round, last);
-        }, 100_000);
+        };
         // Deep columns are measured once, without warm-up: every pass would pay for the API calls again.
         Evaluator deepEvaluator = new Evaluator(ks, 0);
         List<EvalReport> reports = new ArrayList<>();
@@ -173,6 +173,11 @@ final class EvalCommand implements Callable<Integer> {
                 HitContext hitContext = context.build();
                 for (boolean rewrite : rewrites == null ? List.of(false) : List.of(false, true)) {
                     for (boolean withLinks : links ? List.of(false, true) : List.of(false)) {
+                        // A deep column and its +context twin share cached judgements, and only they do: a deep
+                        // search strips context, so the twin sees the same passages and must get the same
+                        // judgements rather than a second set that varies on its own. Other columns call the
+                        // API afresh, so each one's call count and latency are its own.
+                        Map<Boolean, AgentPolicy> judged = new HashMap<>();
                         for (boolean withContext : context.enabled() ? List.of(false, true) : List.of(false)) {
                             Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite)
                                     .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
@@ -183,10 +188,11 @@ final class EvalCommand implements Callable<Integer> {
                                 reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
                             }
                             if (counting != null) {
-                                DeepSearch deep = new DeepSearch(needle, counting, agent.budget());
-                                Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
-                                        .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
                                 for (boolean reranked : rerank.enabled() ? List.of(false, true) : List.of(false)) {
+                                    DeepSearch deep = new DeepSearch(needle, judged.computeIfAbsent(reranked,
+                                            r -> new CachingAgentPolicy(counting, 100_000)), agent.budget());
+                                    Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
+                                            .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
                                     String deepLabel = label + (reranked ? "+rerank" : "") + "+deep";
                                     int before = judgements[0];
                                     reports.add(deepEvaluator.run(deepLabel, deepSearcher, queries, mode, reranked));
