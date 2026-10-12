@@ -83,7 +83,9 @@ public final class DeepSearch {
 
         Map<String, List<Hit>> lists = new LinkedHashMap<>();
         Set<String> searched = new HashSet<>();
-        Map<String, Hit> seen = new LinkedHashMap<>();
+        // Passages the policy has been shown. A hit retrieved but not shown (past passagesPerRound) stays
+        // eligible, so a later round that ranks it higher can still show it.
+        Set<String> shown = new HashSet<>();
         List<Hit> kept = List.of();
         List<String> next = List.of(request.query());
         for (int round = 1; ; round++) {
@@ -104,28 +106,25 @@ public final class DeepSearch {
                 break;                                          // every follow-up was searched already
             }
             for (Hit h : fuser.fuse(roundLists, Integer.MAX_VALUE)) {
-                if (fresh.size() < budget.passagesPerRound() && !seen.containsKey(h.chunk().id())) {
+                if (fresh.size() < budget.passagesPerRound() && shown.add(h.chunk().id())) {
                     fresh.add(h);
                 }
-            }
-            for (List<Hit> l : roundLists.values()) {
-                l.forEach(h -> seen.putIfAbsent(h.chunk().id(), h));
             }
             // The stage's count is the new passages this round found, which is what the policy is shown.
             stages.add(new Trace.Stage("search" + round, Duration.ofNanos(clock.getAsLong() - t), fresh.size()));
 
             boolean last = round >= budget.maxRounds() || clock.getAsLong() >= deadline;
-            List<Hit> shown = new ArrayList<>(kept);
-            shown.addAll(fresh);
+            List<Hit> passages = new ArrayList<>(kept);
+            passages.addAll(fresh);
             t = clock.getAsLong();
-            AgentPolicy.Decision d = policy.judge(request.query(), shown, round, last);
+            AgentPolicy.Decision d = policy.judge(request.query(), passages, round, last);
             if (d == AgentPolicy.Decision.ABSTAIN) {
                 stages.add(new Trace.Stage("judge" + round + ":abstained", Duration.ofNanos(clock.getAsLong() - t),
                         kept.size()));
                 break;
             }
             Map<String, Hit> byId = new LinkedHashMap<>();
-            shown.forEach(h -> byId.put(h.chunk().id(), h));
+            passages.forEach(h -> byId.put(h.chunk().id(), h));
             kept = d.keep().stream().map(byId::get).filter(Objects::nonNull).toList();
             stages.add(new Trace.Stage("judge" + round, Duration.ofNanos(clock.getAsLong() - t), kept.size()));
 

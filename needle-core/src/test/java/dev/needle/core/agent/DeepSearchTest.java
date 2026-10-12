@@ -97,6 +97,27 @@ class DeepSearchTest {
     }
 
     @Test
+    void aPassageRetrievedButNotShownCanStillBeShownWhenALaterRoundRanksItHigher() {
+        List<Document> more = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            more.add(new Document("guide" + i + ".md", "install guide " + i));
+        }
+        // One chunk that matches "install" too, but weakly (longer), so it ranks past the first 10 passages.
+        more.add(new Document("zeta.md", "install filler filler zeta"));
+        needle.indexAll(more);
+        AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("zeta")));
+        new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT.withMaxRounds(2))
+                .search(request("install").withTopK(20));
+
+        assertEquals(10, shown.get(0).size(), "round 1 shows 10 of the 20 retrieved");
+        assertFalse(shown.get(0).stream().anyMatch(h -> h.chunk().docId().equals("zeta.md")));
+        assertTrue(needle.search(request("install").withTopK(20)).hits().stream()
+                .anyMatch(h -> h.chunk().docId().equals("zeta.md")), "but round 1 did retrieve it");
+        assertTrue(shown.get(1).stream().anyMatch(h -> h.chunk().docId().equals("zeta.md")),
+                "retrieved in round 1 but never shown, so round 2 shows it");
+    }
+
+    @Test
     void theLastRoundIsFlaggedAndItsQueriesAreNotSearched() {
         AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("cache clean", "self update")));
         new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT.withMaxRounds(2)).search(request("install"));
