@@ -439,7 +439,7 @@ a separate `--auto` run, which scored nDCG@10 0.934 and `answer@10` 0.675 (judge
 | queries escalated | 12 (34%) | 21 (72%) |
 | nDCG@10, fast -> auto | 0.828 -> 0.921, +0.093 [+0.032, +0.165], 9 / 1 | 0.788 -> 0.907, +0.120 [+0.056, +0.194], 15 / 2 |
 | `answer@10`, fast -> auto | - | 0.486 -> 0.606, +0.121 [+0.029, +0.227], 7 / 1 |
-| auto against always-deep | nDCG@10 0.921 against 0.960 | nDCG@10 -0.017 [-0.042, +0.002], `answer@10` -0.034 [-0.086, +0.000] |
+| auto against always-deep | nDCG@10 -0.039 [-0.084, +0.006], 2 / 10 (separate runs) | nDCG@10 -0.017 [-0.042, +0.002], `answer@10` -0.034 [-0.086, +0.000] |
 | API calls per query | 0.66 (deep: 1.7) | 1.45 (deep: 1.8) |
 | latency p50 / p95 | 9 ms / 5.2 s | 3.4 s / 5.9 s |
 
