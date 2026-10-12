@@ -64,9 +64,14 @@ public final class Needle implements Closeable {
                 throw new IllegalArgumentException("a read-only Needle needs an indexDir");
             }
             // Dimensions come from the index itself, so no embedder.dimensions() call (which may be a paid probe).
-            this.index = LuceneIndex.openReadOnly(b.indexDir);
+            this.index = LuceneIndex.openReadOnly(b.indexDir, embedder == null ? null : embedder.fingerprint());
         } else {
-            this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions());
+            if (embedder != null) {
+                // Before dimensions(), which can be a billed probe: a wrong embedder is refused for free.
+                LuceneIndex.checkFingerprint(LuceneIndex.recordedFingerprint(b.indexDir), embedder.fingerprint());
+            }
+            this.index = new LuceneIndex(b.indexDir, embedder == null ? 0 : embedder.dimensions(),
+                    embedder == null ? null : embedder.fingerprint());
         }
     }
 
@@ -105,6 +110,15 @@ public final class Needle implements Closeable {
      */
     public boolean semanticSearchAvailable() {
         return embedder != null && index.hasVectors();
+    }
+
+    /**
+     * The fingerprint of the embedder the index's vectors were built with, or null if unknown: a lexical-only
+     * index, one built by an embedder without a fingerprint, or one from before fingerprints were recorded.
+     * When null, a different embedder of the same vector size is not detected.
+     */
+    public String indexedEmbedderFingerprint() {
+        return index.embedderFingerprint();
     }
 
     /** Ids of all indexed documents. */

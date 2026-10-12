@@ -227,15 +227,17 @@ M1 is implemented. Deviations from the original plan, with reasons:
   but still cost one ~127 MB download, so it is opt-in until that is the default.
 - Latency target for `fast` mode: p95 < 200 ms on ~1M chunks, single node (to be measured with the
   M2 eval/benchmark harness; **not yet validated**).
-- Index safety: an index records its vector dimensionality and refuses to open with a different
-  embedder dimension rather than corrupting results.
+- Index safety: an index records its vector dimensionality and its embedder's fingerprint (model, size,
+  prefixes) and refuses to open with a different one, for writing or reading, rather than returning
+  meaningless results. Indexes built before fingerprints were recorded are checked on size only.
 
 ## 7. Risks
 
 - **Lucene HNSW at very large scale** (100M+ vectors) trails dedicated vector DBs. Acceptable for the
   "drop-in for most apps" target; `IndexStore` SPI is the escape hatch.
-- **Embedder/model changes** require re-indexing. M1 detects dimension mismatches only; it does not
-  detect a different model with the same dimension. A stored embedder fingerprint is planned.
+- **Embedder/model changes** require re-indexing. Both a different size and a different model of the
+  same size are detected through the stored embedder fingerprint. A custom `Embedder` that does not
+  override `fingerprint()` is checked on size only, as are indexes built before fingerprints existed.
 - **Graph extraction cost.** Mitigated by making it opt-in and incremental.
 - **Scope creep.** M1+M2 are the product. Graph and agent layers must demonstrate gains in the eval
   harness before becoming defaults.

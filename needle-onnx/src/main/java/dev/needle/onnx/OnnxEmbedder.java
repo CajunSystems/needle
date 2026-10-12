@@ -54,6 +54,13 @@ public final class OnnxEmbedder implements Embedder, AutoCloseable {
     }
 
     @Override
+    public String fingerprint() {
+        // Everything that changes the vectors: OnnxModel is a public record, so two models can share an id.
+        return "onnx:" + model.id() + "@" + model.revision() + ":" + model.pooling().name().toLowerCase(java.util.Locale.ROOT)
+                + ":lower=" + model.lowercase() + ":q=" + model.queryPrefix() + ":max=" + maxTokens;
+    }
+
+    @Override
     public float[] embedQuery(String query) {
         return infer(List.of(model.queryPrefix() + query)).get(0);
     }

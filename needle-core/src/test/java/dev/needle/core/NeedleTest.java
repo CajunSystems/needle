@@ -141,6 +141,81 @@ class NeedleTest {
         }
     }
 
+    /** ConceptEmbedder vectors under a given fingerprint: same size, possibly "another model". */
+    private static ConceptEmbedder fingerprinted(String fingerprint) {
+        return new ConceptEmbedder() {
+            @Override
+            public String fingerprint() {
+                return fingerprint;
+            }
+        };
+    }
+
+    @Test
+    void anotherModelWithTheSameVectorSizeIsRejected(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            n.indexAll(CORPUS);
+        }
+
+        IllegalStateException writable = assertThrows(IllegalStateException.class,
+                () -> Needle.builder().indexDir(dir).embedder(fingerprinted("model-b")).build());
+        assertTrue(writable.getMessage().contains("embedder model-a but the configured embedder is model-b"),
+                writable.getMessage());
+        IllegalStateException readOnly = assertThrows(IllegalStateException.class,
+                () -> Needle.builder().indexDir(dir).embedder(fingerprinted("model-b")).readOnly(true).build());
+        assertEquals(writable.getMessage(), readOnly.getMessage());
+
+        // The failed opens released the lock; the same model and an unknown one are both accepted.
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            assertEquals("cars", docIds(n.search("automobile")).get(0));
+        }
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).readOnly(true).build()) {
+            assertEquals("cars", docIds(n.search("automobile")).get(0));
+        }
+        // Lexical-only use of a vector index needs no embedder, so nothing is checked.
+        try (Needle n = Needle.builder().indexDir(dir).readOnly(true).build()) {
+            assertEquals("errors", docIds(n.search(SearchRequest.of("ERR_4521").withMode(SearchMode.LEXICAL))).get(0));
+        }
+    }
+
+    @Test
+    void aWrongEmbedderIsRefusedBeforeItIsAskedForItsSize(@TempDir Path dir) {
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            n.indexAll(CORPUS);
+        }
+        ConceptEmbedder probing = new ConceptEmbedder() {
+            @Override
+            public String fingerprint() {
+                return "model-b";
+            }
+
+            @Override
+            public int dimensions() {
+                throw new AssertionError("dimensions() can be a billed probe and must not run");
+            }
+        };
+        assertThrows(IllegalStateException.class, () -> Needle.builder().indexDir(dir).embedder(probing).build());
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            assertEquals("model-a", n.indexedEmbedderFingerprint());
+        }
+    }
+
+    @Test
+    void anIndexWithoutAFingerprintStaysUncheckedRatherThanAdoptingOne(@TempDir Path dir) {
+        // Built by an embedder that does not say what it is, as every index before fingerprints was.
+        try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+            n.indexAll(CORPUS);
+        }
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-a")).build()) {
+            n.index(new Document("extra", "A feline on a mat."));
+        }
+        // Recording model-a above would have locked out the embedder that really built most of the vectors.
+        try (Needle n = Needle.builder().indexDir(dir).embedder(fingerprinted("model-b")).build()) {
+            assertEquals(5, n.chunkCount());
+            assertEquals(null, n.indexedEmbedderFingerprint());
+        }
+    }
+
     @Test
     void readOnlyOpenNeedsNoLockWritesNothingAndRunsAlongsideAWriter(@TempDir Path dir) throws Exception {
         try (Needle writer = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {

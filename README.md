@@ -327,6 +327,10 @@ rewriting with Claude; optional, needs an API key) · `needle-eval` (metrics and
 ## Limits
 
 - Vectors up to 1024 dimensions (Lucene HNSW limit).
+- An index only works with the embedder that built it. It records the embedder's fingerprint (model, vector
+  size, prefixes) and refuses a different one, so switching models means re-indexing into a fresh
+  directory. A custom `Embedder` should override `fingerprint()` to get this check; indexes built before
+  this check existed are checked on vector size only.
 - Chunk sizes are in characters, not tokens.
 - No OCR: scanned PDFs without a text layer are skipped. Tika parses in-process; a parse that ignores
   interruption keeps running on a daemon thread after its timeout.

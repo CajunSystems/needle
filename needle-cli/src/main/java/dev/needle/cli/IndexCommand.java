@@ -93,6 +93,11 @@ final class IndexCommand implements Callable<Integer> {
                 Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
                         textOnly ? List.of() : List.of(TikaFileParser.builder().build()),
                         (file, reason) -> System.err.println("skipped (" + reason + "): " + file)).documents()) {
+            if (embedder != null && embedder.fingerprint() != null && needle.semanticSearchAvailable()
+                    && needle.indexedEmbedderFingerprint() == null) {
+                System.err.println("warning: this index predates embedder fingerprints, so it is checked on vector "
+                        + "size only; re-index into a fresh directory to have a different embedding model refused");
+            }
             // Stream in batches so a large corpus is never held in memory at once.
             Iterator<Document> it = docs.iterator();
             List<Document> batch = new ArrayList<>(BATCH_DOCS);

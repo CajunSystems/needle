@@ -38,4 +38,12 @@ class HashingEmbedderTest {
         float[] v = embedder.embedQuery("");
         assertEquals(1.0, dot(v, v), 1e-6);
     }
+
+    @Test
+    void fingerprintNamesTheSchemeAndSize() {
+        org.junit.jupiter.api.Assertions.assertEquals("hashing:v1:256", new HashingEmbedder().fingerprint());
+        org.junit.jupiter.api.Assertions.assertEquals("hashing:v1:64", new HashingEmbedder(64).fingerprint());
+        org.junit.jupiter.api.Assertions.assertEquals("hashing:v1:64",
+                new CachingEmbedder(new HashingEmbedder(64), 10).fingerprint());
+    }
 }

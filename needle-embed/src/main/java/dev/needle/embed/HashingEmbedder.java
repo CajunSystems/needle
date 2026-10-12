@@ -34,6 +34,12 @@ public final class HashingEmbedder implements Embedder {
     }
 
     @Override
+    public String fingerprint() {
+        // Bump the version if the tokenisation or hashing ever changes.
+        return "hashing:v1:" + dimensions;
+    }
+
+    @Override
     public float[] embedQuery(String query) {
         return embed(query);
     }
