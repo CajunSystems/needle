@@ -15,9 +15,12 @@ import java.util.Objects;
  * @param rewrite         whether to apply the configured query rewriter (default true); false skips it for
  *                        this request, as {@code rerank} does for the reranker
  * @param context         text each hit carries beyond its chunk (default {@link HitContext#NONE})
+ * @param followLinks     whether to add the pages the best candidates link to as another ranked list
+ *                        (default false); needs an index built with link data
  */
 public record SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
-                            boolean rerank, boolean groupByDocument, boolean rewrite, HitContext context) {
+                            boolean rerank, boolean groupByDocument, boolean rewrite, HitContext context,
+                            boolean followLinks) {
 
     public SearchRequest {
         Objects.requireNonNull(query, "query");
@@ -32,7 +35,13 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
     /** Request without extra context per hit. */
     public SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
                          boolean rerank, boolean groupByDocument, boolean rewrite) {
-        this(query, topK, mode, filters, rerank, groupByDocument, rewrite, HitContext.NONE);
+        this(query, topK, mode, filters, rerank, groupByDocument, rewrite, HitContext.NONE, false);
+    }
+
+    /** Request that does not follow links. */
+    public SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
+                         boolean rerank, boolean groupByDocument, boolean rewrite, HitContext context) {
+        this(query, topK, mode, filters, rerank, groupByDocument, rewrite, context, false);
     }
 
     /** Chunk-level request with the configured rewriter and reranker applied. */
@@ -51,30 +60,34 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
     }
 
     public SearchRequest withTopK(int k) {
-        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite, context);
+        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite, context, followLinks);
     }
 
     public SearchRequest withMode(SearchMode m) {
-        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument, rewrite, context);
+        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument, rewrite, context, followLinks);
     }
 
     public SearchRequest withFilters(Map<String, String> f) {
-        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument, rewrite, context);
+        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument, rewrite, context, followLinks);
     }
 
     public SearchRequest withRerank(boolean r) {
-        return new SearchRequest(query, topK, mode, filters, r, groupByDocument, rewrite, context);
+        return new SearchRequest(query, topK, mode, filters, r, groupByDocument, rewrite, context, followLinks);
     }
 
     public SearchRequest withGroupByDocument(boolean g) {
-        return new SearchRequest(query, topK, mode, filters, rerank, g, rewrite, context);
+        return new SearchRequest(query, topK, mode, filters, rerank, g, rewrite, context, followLinks);
     }
 
     public SearchRequest withRewrite(boolean w) {
-        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, w, context);
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, w, context, followLinks);
     }
 
     public SearchRequest withContext(HitContext c) {
-        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, rewrite, c);
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, rewrite, c, followLinks);
+    }
+
+    public SearchRequest withFollowLinks(boolean f) {
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, rewrite, context, f);
     }
 }

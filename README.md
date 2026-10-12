@@ -287,6 +287,41 @@ names the list that found each hit (`lexical:r2`, `semantic:hyde`, ...).
 query once and reports that time separately from search latency. `SearchRequest.withRewrite(false)` skips
 the rewriter for one request.
 
+## Following links
+
+Documentation pages answer questions together: one page mentions a feature and links to the page that
+explains it. When an index records links (every index built from this release on), `withFollowLinks`
+takes the pages the ten best candidates link to and fuses them in as one more ranked list. A link with an
+anchor (`layout.md#the-lockfile`) lands on that section.
+
+```java
+needle.search(SearchRequest.of("pin the python version").withFollowLinks(true));
+```
+
+```bash
+needle query "pin the python version" --links
+needle eval queries.jsonl --links          # adds MODE+links columns
+```
+
+Links come from Markdown `[text](target)` links (HTML is converted to Markdown, so its links count too),
+resolved against the linking document's path. External links, same-page anchors and images are ignored.
+An index built before link data existed refuses `--links` with a message to re-index.
+
+The linked list gets RRF weight 0.25 (`ReciprocalRankFusion.DEFAULT_WEIGHTS`): linked pages should join
+the results, not displace what matched the query. At weight 1, HYBRID recall@1 on the single-page set fell
+from 0.529 to 0.481. HYBRID with links, on both uv sets:
+
+| HYBRID | multi-page set (29) | single-page set (35) |
+|---|---|---|
+| nDCG@10 | 0.788 -> 0.831, +0.044 [+0.010, +0.080], 11 better / 3 worse | 0.828 -> 0.888, +0.060 [+0.022, +0.106], 9 / 1 |
+| MRR@10 | 0.874 -> 0.885, +0.011 [-0.017, +0.052], 1 / 1 | 0.837 -> 0.897, +0.060 [+0.010, +0.124], 4 / 1 |
+| recall@5 | 0.845, unchanged | 0.929, unchanged |
+
+Paired bootstrap 95% CIs. **The weight was chosen after measuring on these same sets, so read the gains as
+optimistic** until another corpus confirms them. With a single retriever (LEXICAL or SEMANTIC) the effect
+is mixed and not significant, and LEXICAL's recall@1 on the single-page set drops (0.538 -> 0.410): use
+links with HYBRID. It costs 2-3 ms per query here.
+
 ## Context per hit
 
 A hit's chunk is sized for ranking, not for reading: the answer often continues in the next chunk or

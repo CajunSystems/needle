@@ -2,12 +2,14 @@ package dev.needle.core.index;
 
 import dev.needle.api.model.Chunk;
 import dev.needle.api.model.Hit;
+import dev.needle.core.links.MarkdownLinks;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +64,10 @@ public final class LuceneIndex implements Closeable {
     private static final String META_PREFIX = "m.";
     private static final String COMMIT_DIMS = "needle.vectorDims";
     private static final String COMMIT_EMBEDDER = "needle.embedder";
+    /** Present when every chunk was indexed with its links (indexes from before link data have none). */
+    private static final String COMMIT_LINKS = "needle.links";
+    private static final String F_LINK = "link";          // stored: "path#anchor" per outgoing link
+    private static final String F_LINK_TO = "linkTo";     // indexed: target path, for incoming links
     private static final int MAX_QUERY_TERMS = 64;
 
     private final Directory directory;
@@ -70,6 +76,7 @@ public final class LuceneIndex implements Closeable {
     private final SearcherManager searchers;
     private final int vectorDims;
     private final String embedderFingerprint;
+    private final boolean linkData;
 
     /**
      * Opens (or creates) a writable index.
@@ -102,6 +109,7 @@ public final class LuceneIndex implements Closeable {
         this.vectorDims = vectorDims;
         this.analyzer = analyzer;
         String recorded = null;
+        boolean links = false;
         Directory dir = null;
         IndexWriter w = null;
         SearcherManager sm = null;
@@ -110,6 +118,7 @@ public final class LuceneIndex implements Closeable {
             w = new IndexWriter(dir, new IndexWriterConfig(analyzer));
             recorded = checkEmbedder(w, embedderFingerprint);
             sm = new SearcherManager(w, null);
+            links = liveCommit(w).containsKey(COMMIT_LINKS);
         } catch (IOException e) {
             // Release write.lock so the caller can retry (e.g. after fixing a dimension mismatch).
             IOUtils.closeWhileHandlingException(sm, w, dir);
@@ -122,15 +131,25 @@ public final class LuceneIndex implements Closeable {
         this.writer = w;
         this.searchers = sm;
         this.embedderFingerprint = recorded;
+        this.linkData = links;
+    }
+
+    private static Map<String, String> liveCommit(IndexWriter w) {
+        Map<String, String> data = new HashMap<>();
+        for (Map.Entry<String, String> e : w.getLiveCommitData()) {
+            data.put(e.getKey(), e.getValue());
+        }
+        return data;
     }
 
     private LuceneIndex(Directory directory, SearcherManager searchers, int vectorDims, String embedderFingerprint,
-            Analyzer analyzer) {
+            boolean linkData, Analyzer analyzer) {
         this.directory = directory;
         this.writer = null;
         this.searchers = searchers;
         this.vectorDims = vectorDims;
         this.embedderFingerprint = embedderFingerprint;
+        this.linkData = linkData;
         this.analyzer = analyzer;
     }
 
@@ -195,7 +214,7 @@ public final class LuceneIndex implements Closeable {
             String dims = commit.get(COMMIT_DIMS);
             SearcherManager sm = new SearcherManager(reader, null);
             return new LuceneIndex(dir, sm, dims == null ? 0 : Integer.parseInt(dims), commit.get(COMMIT_EMBEDDER),
-                    new StandardAnalyzer());
+                    commit.containsKey(COMMIT_LINKS), new StandardAnalyzer());
         } catch (IOException e) {
             IOUtils.closeWhileHandlingException(reader, dir);
             throw new UncheckedIOException(e);
@@ -216,6 +235,7 @@ public final class LuceneIndex implements Closeable {
         String existing = commitData.get(COMMIT_DIMS);
         if (existing == null) {
             commitData.put(COMMIT_DIMS, Integer.toString(vectorDims));
+            commitData.put(COMMIT_LINKS, "1");                  // a new index records links from the start
             if (vectorDims > 0 && fingerprint != null) {
                 commitData.put(COMMIT_EMBEDDER, fingerprint);
             }
@@ -257,6 +277,36 @@ public final class LuceneIndex implements Closeable {
     /** Fingerprint of the embedder that built the vectors; null if unknown or lexical-only. */
     public String embedderFingerprint() {
         return embedderFingerprint;
+    }
+
+    /**
+     * Whether chunks carry their outgoing links. False for an index built before link data existed, even
+     * if documents were added since: its older chunks have none, so following links would be incomplete.
+     */
+    public boolean hasLinkData() {
+        return linkData;
+    }
+
+    /** Outgoing links of each chunk, by chunk id, in the order they appear in its text. */
+    public Map<String, List<MarkdownLinks.Link>> outlinks(java.util.Collection<String> chunkIds) {
+        return withSearcher(searcher -> {
+            try {
+                Map<String, List<MarkdownLinks.Link>> out = new LinkedHashMap<>();
+                for (String id : chunkIds) {
+                    TopDocs top = searcher.search(new TermQuery(new Term(F_ID, id)), 1);
+                    List<MarkdownLinks.Link> links = new ArrayList<>();
+                    if (top.scoreDocs.length > 0) {
+                        for (String v : searcher.storedFields().document(top.scoreDocs[0].doc).getValues(F_LINK)) {
+                            links.add(MarkdownLinks.Link.decode(v));
+                        }
+                    }
+                    out.put(id, links);
+                }
+                return out;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
     }
 
     public boolean hasVectors() {
@@ -443,6 +493,10 @@ public final class LuceneIndex implements Closeable {
         d.add(new StoredField(F_ORDINAL, chunk.ordinal()));
         d.add(new TextField(F_TEXT, chunk.text(), Field.Store.YES));
         chunk.metadata().forEach((k, v) -> d.add(new StringField(META_PREFIX + k, v, Field.Store.YES)));
+        for (MarkdownLinks.Link link : MarkdownLinks.extract(chunk.text(), chunk.docId())) {
+            d.add(new StoredField(F_LINK, link.encode()));
+            d.add(new StringField(F_LINK_TO, link.path(), Field.Store.NO));
+        }
         if (vector != null) {
             d.add(new KnnFloatVectorField(F_VECTOR, vector, VectorSimilarityFunction.COSINE));
         }
