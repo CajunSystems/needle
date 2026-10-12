@@ -142,6 +142,14 @@ public final class Needle implements Closeable {
         index.commit();
     }
 
+    /**
+     * For a read-only {@code Needle} that stays open: makes documents indexed since it was opened searchable.
+     * Throws if the index was replaced by one built differently (see {@code LuceneIndex#refresh}).
+     */
+    public void refresh() {
+        index.refresh();
+    }
+
     /** Every chunk of one document, in order; empty if no such document. */
     public List<Chunk> documentChunks(String documentId) {
         return index.documentChunks(documentId);

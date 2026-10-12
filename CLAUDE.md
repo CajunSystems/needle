@@ -2,9 +2,10 @@
 
 Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven multi-module): BM25 and dense
 vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
-rewriting, per-hit context and a deep (agentic) search. **M1** (useful core), **M2** (quality: rerankers,
-in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) and **M3**
-(graph: per-hit context, link-following) are done; **M4** (agent) is in progress, with `deep` and `auto` search done.
+rewriting, per-hit context, a deep (agentic) search and an MCP server. **M1** (useful core), **M2**
+(quality: rerankers, in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query
+rewriting), **M3** (graph: per-hit context, link-following) and **M4** (agent: `deep` and `auto` search, an
+MCP server) are done.
 `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from" sections, why each step
 was built the way it was. Read those before changing a step's behaviour.
 
@@ -39,11 +40,13 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 - `needle-tika`: PDF/Office/OpenDocument/RTF/EPUB parsing through Tika, converted to Markdown.
 - `needle-anthropic`: `AnthropicQueryRewriter` and `AnthropicAgentPolicy` on the official Anthropic Java
   SDK (Haiku 5.5 by default), sharing client setup and error mapping in `Calls`.
+- `needle-mcp`: `NeedleMcpServer`, the `search` and `read_document` tools over stdio on the official MCP
+  Java SDK; `SearchTools` holds the tool logic without the protocol.
 - `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
-- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`.
+- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`; `mcp` serves an index.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
-`anthropic`), so `needle-core` stays small.
+`anthropic`, `mcp`), so `needle-core` stays small.
 
 ## Key invariants
 
@@ -71,6 +74,8 @@ Optional capabilities with heavy or networked dependencies live in their own mod
 - **Ranking stages and reading stages are separate.** Context is added after ranking and reranking, so it
   cannot change recall or nDCG; within a search, the reranker always scores against that search's query,
   never a rewrite (a deep search's follow-up rounds are searches of their own queries).
+- **The MCP server writes only protocol messages to stdout,** and returns tool failures as error results
+  rather than ending the session.
 - **Resources are released:** index locks (a failed open must release `write.lock`), ONNX sessions,
   HTTP clients, Tika's worker threads.
 

@@ -280,6 +280,45 @@ public final class LuceneIndex implements Closeable {
     }
 
     /**
+     * Makes commits written since this index was opened visible, for a read-only index that stays open (a
+     * server); a writable index sees its own commits already, so this is a no-op there. Cheap when nothing
+     * changed. If the directory was emptied and rebuilt and the refresh sees the new index, it throws when that
+     * index was built differently (another vector size, embedder or link setting), as its vectors would not
+     * match this index's queries; a rebuild Lucene does not notice leaves the old snapshot in place.
+     */
+    public void refresh() {
+        if (writer != null) {
+            return;
+        }
+        try {
+            searchers.maybeRefresh();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (IllegalStateException e) {
+            // Lucene's own check, when the new index reuses the old segment names.
+            throw replaced(e);
+        }
+        Map<String, String> commit = withSearcher(s -> {
+            try {
+                return ((DirectoryReader) s.getIndexReader()).getIndexCommit().getUserData();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        String dims = commit.get(COMMIT_DIMS);
+        if ((dims == null ? 0 : Integer.parseInt(dims)) != vectorDims
+                || !java.util.Objects.equals(commit.get(COMMIT_EMBEDDER), embedderFingerprint)
+                || commit.containsKey(COMMIT_LINKS) != linkData) {
+            throw replaced(null);
+        }
+    }
+
+    private static IllegalStateException replaced(Throwable cause) {
+        return new IllegalStateException("The index at this directory was replaced by one built differently "
+                + "since it was opened. Reopen it.", cause);
+    }
+
+    /**
      * Whether chunks carry their outgoing links. False for an index built before link data existed, even
      * if documents were added since: its older chunks have none, so following links would be incomplete.
      */

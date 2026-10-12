@@ -240,6 +240,34 @@ class NeedleTest {
     }
 
     @Test
+    void refreshShowsWhatAWriterCommittedAndRefusesAReplacedIndex(@TempDir Path dir) throws Exception {
+        try (Needle writer = Needle.builder().indexDir(dir).build()) {
+            writer.index(new Document("a", "alpha"));
+            try (Needle reader = Needle.builder().indexDir(dir).readOnly(true).build()) {
+                writer.index(new Document("b", "beta"));
+                assertTrue(reader.search("beta").hits().isEmpty(), "a read-only open is a snapshot");
+                reader.refresh();
+                assertEquals("b", reader.search("beta").hits().get(0).chunk().docId());
+                reader.refresh();   // nothing changed: still fine
+            }
+        }
+
+        // The directory is emptied and rebuilt with vectors while a reader has the old, lexical-only index open.
+        try (Needle reader = Needle.builder().indexDir(dir).readOnly(true).build()) {
+            try (var files = java.nio.file.Files.list(dir)) {
+                for (Path f : files.toList()) {
+                    java.nio.file.Files.delete(f);
+                }
+            }
+            try (Needle rebuilt = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
+                rebuilt.index(new Document("c", "car"));
+            }
+            IllegalStateException e = assertThrows(IllegalStateException.class, reader::refresh);
+            assertTrue(e.getMessage().contains("replaced"), e.getMessage());
+        }
+    }
+
+    @Test
     void readOnlyDoesNotAskTheEmbedderForDimensions(@TempDir Path dir) {
         try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
             n.indexAll(CORPUS);
