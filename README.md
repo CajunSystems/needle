@@ -382,7 +382,8 @@ try (AnthropicAgentPolicy policy = AnthropicAgentPolicy.builder()        // clau
 Every search in it is an ordinary search with the request's settings (mode, filters, links, reranking,
 grouping); `withContext` is applied once, to the final hits. `--explain` prints each round's judgement and
 follow-up queries; a kept hit has a `kept` entry in `Hit.stageRanks`. `--deep-rounds` caps the rounds,
-`--deep-model claude-opus-5-5` switches model. A refused or cut-off judgement ends the search with what it
+`--deep-model claude-opus-5-5` switches model. In `eval`, `+context+deep` columns reuse the judgements of
+the matching `+deep` column, so the two differ only in the text returned. A refused or cut-off judgement ends the search with what it
 has found; API and network errors fail it.
 
 On the uv sets, HYBRID with Haiku 5.5 (paired bootstrap 95% CIs, queries better / worse; multi-page from

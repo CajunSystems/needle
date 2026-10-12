@@ -175,6 +175,24 @@ class DeepSearchTest {
     }
 
     @Test
+    void cachedJudgementsGiveTheSameRankingWithAndWithoutContextForOneSetOfCalls() {
+        int[] calls = {0};
+        // A policy whose answers differ on every call, as an LLM's may.
+        AgentPolicy varying = (question, passages, round, last) -> {
+            calls[0]++;
+            List<String> ids = passages.stream().map(h -> h.chunk().id()).toList();
+            return new Decision(true, List.of(ids.get(calls[0] % ids.size())), List.of());
+        };
+        DeepSearch deep = new DeepSearch(needle, new CachingAgentPolicy(varying, 100), DeepSearch.Budget.DEFAULT);
+        SearchResult plain = deep.search(request("install"));
+        SearchResult withContext = deep.search(request("install").withContext(HitContext.neighbours(1)));
+
+        assertEquals(1, calls[0], "the second search reuses the judgement");
+        assertEquals(plain.hits().stream().map(h -> h.chunk().id()).toList(),
+                withContext.hits().stream().map(h -> h.chunk().id()).toList());
+    }
+
+    @Test
     void budgetsMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> new DeepSearch.Budget(0, 3, 10, Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class, () -> DeepSearch.Budget.DEFAULT.withMaxRounds(0));

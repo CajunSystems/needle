@@ -6,6 +6,7 @@ import dev.needle.api.spi.AgentPolicy;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
+import dev.needle.core.agent.CachingAgentPolicy;
 import dev.needle.core.agent.DeepSearch;
 import dev.needle.core.rewrite.CachingQueryRewriter;
 import dev.needle.embed.CachingEmbedder;
@@ -118,10 +119,12 @@ final class EvalCommand implements Callable<Integer> {
         QueryRewriter rewrites = built == null ? null : new CachingQueryRewriter(built, 100_000);
         AgentPolicy policy = agent.build();
         int[] judgements = {0};
-        AgentPolicy counting = policy == null ? null : (q, passages, round, last) -> {
+        // Cached by exact inputs: the +context column sees the same passages as the column without context
+        // (a deep search strips it) and must get the same judgements, not a second set that varies on its own.
+        AgentPolicy counting = policy == null ? null : new CachingAgentPolicy((q, passages, round, last) -> {
             judgements[0]++;
             return policy.judge(q, passages, round, last);
-        };
+        }, 100_000);
         // Deep columns are measured once, without warm-up: every pass would pay for the API calls again.
         Evaluator deepEvaluator = new Evaluator(ks, 0);
         List<EvalReport> reports = new ArrayList<>();
@@ -183,12 +186,15 @@ final class EvalCommand implements Callable<Integer> {
                                 DeepSearch deep = new DeepSearch(needle, counting, agent.budget());
                                 Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
                                         .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
-                                int before = judgements[0];
-                                reports.add(deepEvaluator.run(label + "+deep", deepSearcher, queries, mode, false));
-                                notes.add(String.format("%s+deep: %.2f judgements/query (each one API call), "
-                                        + "latency includes them", label, (judgements[0] - before) / (double) queries.size()));
-                                if (rerank.enabled()) {
-                                    reports.add(deepEvaluator.run(label + "+rerank+deep", deepSearcher, queries, mode, true));
+                                for (boolean reranked : rerank.enabled() ? List.of(false, true) : List.of(false)) {
+                                    String deepLabel = label + (reranked ? "+rerank" : "") + "+deep";
+                                    int before = judgements[0];
+                                    reports.add(deepEvaluator.run(deepLabel, deepSearcher, queries, mode, reranked));
+                                    int calls = judgements[0] - before;
+                                    notes.add(calls > 0 || !withContext
+                                            ? String.format("%s: %.2f judgements/query (each one API call), latency "
+                                                    + "includes them", deepLabel, calls / (double) queries.size())
+                                            : deepLabel + ": the same judgements as without context (latency excludes them)");
                                 }
                             }
                         }

@@ -68,7 +68,8 @@ Optional capabilities with heavy or networked dependencies live in their own mod
   are opt-in. Default to the fast path; slow or text-heavy stages (rewriting, context) are per-request
   options.
 - **Ranking stages and reading stages are separate.** Context is added after ranking and reranking, so it
-  cannot change recall or nDCG; the reranker always scores against the original query.
+  cannot change recall or nDCG; within a search, the reranker always scores against that search's query,
+  never a rewrite (a deep search's follow-up rounds are searches of their own queries).
 - **Resources are released:** index locks (a failed open must release `write.lock`), ONNX sessions,
   HTTP clients, Tika's worker threads.
 

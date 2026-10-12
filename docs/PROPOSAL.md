@@ -107,6 +107,13 @@ Notes from M4 (1):
   the question, after 3 rounds, after 60 s, or when every follow-up was already searched. The policy
   sees the passages afresh each round, so it can drop one it kept before; implementations can be
   stateless.
+- **Each round is a plain search of its own query,** so with a reranker a follow-up round reranks against
+  the follow-up query, not the question. That is intended: a follow-up looks for a missing part, and
+  scoring it against the whole question would push back the passages it was written to find. The question
+  decides the order through the policy's kept list.
+- **`eval` caches judgements by their inputs,** so a `+context+deep` column reuses the `+deep` column's
+  judgements: context then changes only the text, as it should, rather than adding a second set of LLM
+  variance (about 0.03 nDCG@10 between runs) and a second set of API calls.
 - **The final ranking is the policy's kept passages, in its order, then every other passage found,** fused
   with RRF over all rounds' searches. Scores are the fused ones; order, not score, is the ranking, and a
   kept hit carries a `kept` stage rank.
