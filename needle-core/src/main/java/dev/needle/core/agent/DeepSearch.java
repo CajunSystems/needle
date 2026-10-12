@@ -2,6 +2,7 @@ package dev.needle.core.agent;
 
 import dev.needle.api.model.Hit;
 import dev.needle.api.model.HitContext;
+import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
 import dev.needle.api.model.Trace;
@@ -142,6 +143,39 @@ public final class DeepSearch {
             stages.add(new Trace.Stage("context", Duration.ofNanos(clock.getAsLong() - t), ranked.size()));
         }
         return new SearchResult(ranked, new Trace(stages));
+    }
+
+    /**
+     * The {@code auto} depth: the fast search, escalated to {@link #search} only when it looks unsure. It is
+     * sure when the keyword and the vector search, each on its own, rank the fused top document first: two
+     * extra one-document searches, a few milliseconds. Needs HYBRID, where there are two searches to agree.
+     */
+    public SearchResult searchAuto(SearchRequest request) {
+        if (request.mode() != SearchMode.HYBRID || !needle.semanticSearchAvailable()) {
+            throw new IllegalArgumentException("auto depth needs HYBRID search on an index with vectors: it "
+                    + "escalates when the keyword and vector searches disagree on the top result");
+        }
+        long t = clock.getAsLong();
+        SearchResult fast = needle.search(request);
+        boolean sure = !fast.hits().isEmpty() && agreesOnTop(request, fast.hits().get(0).chunk().docId());
+        Trace.Stage decision = new Trace.Stage(sure ? "auto:fast" : "auto:deep", Duration.ofNanos(clock.getAsLong() - t),
+                fast.hits().size());
+        SearchResult result = sure ? fast : search(request);
+        List<Trace.Stage> stages = new ArrayList<>(result.trace().stages());
+        stages.add(0, decision);
+        return new SearchResult(result.hits(), new Trace(stages));
+    }
+
+    private boolean agreesOnTop(SearchRequest request, String topDocument) {
+        SearchRequest one = request.withTopK(1).withGroupByDocument(true).withRewrite(false).withRerank(false)
+                .withFollowLinks(false).withContext(HitContext.NONE);
+        for (SearchMode mode : List.of(SearchMode.LEXICAL, SearchMode.SEMANTIC)) {
+            List<Hit> top = needle.search(one.withMode(mode)).hits();
+            if (top.isEmpty() || !top.get(0).chunk().docId().equals(topDocument)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Kept passages first, in the policy's order, then the fused rest; one per document when grouping. */

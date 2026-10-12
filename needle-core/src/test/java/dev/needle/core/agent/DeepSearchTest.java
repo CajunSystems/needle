@@ -222,6 +222,68 @@ class DeepSearchTest {
                 withContext.hits().stream().map(h -> h.chunk().id()).toList());
     }
 
+    /** Synonyms share a dimension; stands in for a semantic model. */
+    private static final dev.needle.api.spi.Embedder CONCEPTS = new dev.needle.api.spi.Embedder() {
+        private final java.util.Map<String, Integer> dims = java.util.Map.of(
+                "car", 0, "automobile", 0, "invoice", 1, "bill", 1, "receipt", 1);
+
+        @Override
+        public int dimensions() {
+            return 3;
+        }
+
+        @Override
+        public float[] embedQuery(String text) {
+            float[] v = {0, 0, 0.01f};
+            for (String token : text.toLowerCase(java.util.Locale.ROOT).split("\\W+")) {
+                Integer d = dims.get(token);
+                if (d != null) {
+                    v[d] += 1;
+                }
+            }
+            return v;
+        }
+
+        @Override
+        public List<float[]> embedDocuments(List<String> texts) {
+            return texts.stream().map(this::embedQuery).toList();
+        }
+    };
+
+    @Test
+    void autoStaysFastWhenKeywordAndVectorSearchAgreeOnTheTopAndGoesDeepWhenTheyDoNot() {
+        try (Needle hybrid = Needle.builder().embedder(CONCEPTS).build()) {
+            hybrid.indexAll(List.of(new Document("repair.md", "car repair guide"),
+                    // Says "automobile" once but is about invoices: keyword search ranks it first, vectors do not.
+                    new Document("billing.md", "automobile invoice bill receipt invoice")));
+            AgentPolicy policy = scripted(round -> new Decision(true, List.of(), List.of()));
+            DeepSearch deep = new DeepSearch(hybrid, policy, DeepSearch.Budget.DEFAULT);
+
+            SearchResult sure = deep.searchAuto(SearchRequest.of("car").withGroupByDocument(true));
+            assertTrue(shown.isEmpty(), "no judgement when both searches put repair.md first");
+            assertEquals("auto:fast", sure.trace().stages().get(0).name());
+            assertEquals("repair.md", docs(sure).get(0));
+
+            SearchResult unsure = deep.searchAuto(SearchRequest.of("automobile").withGroupByDocument(true));
+            assertEquals(1, shown.size(), "escalated: the policy judged once");
+            assertEquals(List.of("auto:deep", "search1", "judge1"),
+                    unsure.trace().stages().stream().map(Trace.Stage::name).toList());
+        }
+    }
+
+    @Test
+    void autoNeedsHybridSearchOnAnIndexWithVectors() {
+        DeepSearch lexicalOnly = new DeepSearch(needle, scripted(r -> Decision.ABSTAIN), DeepSearch.Budget.DEFAULT);
+        assertThrows(IllegalArgumentException.class, () -> lexicalOnly.searchAuto(SearchRequest.of("install")));
+        try (Needle hybrid = Needle.builder().embedder(CONCEPTS).build()) {
+            hybrid.indexAll(List.of(new Document("a.md", "car")));
+            DeepSearch d = new DeepSearch(hybrid, scripted(r -> Decision.ABSTAIN), DeepSearch.Budget.DEFAULT);
+            assertThrows(IllegalArgumentException.class,
+                    () -> d.searchAuto(SearchRequest.of("car").withMode(SearchMode.LEXICAL)));
+        }
+        assertTrue(shown.isEmpty());
+    }
+
     @Test
     void budgetsMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> new DeepSearch.Budget(0, 3, 10, Duration.ofSeconds(1)));

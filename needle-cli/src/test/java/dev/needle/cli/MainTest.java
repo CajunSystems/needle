@@ -283,6 +283,20 @@ class MainTest {
     }
 
     @Test
+    void autoIsRefusedWithDeepOrWithoutHybrid(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        Path q = queries(tmp, "{\"query\": \"alpha\", \"relevant\": [\"a.md\"]}\n");
+
+        String both = runForStderr(2, "query", "x", "-i", idx, "--embedder", "none", "--deep", "--auto");
+        assertTrue(both.contains("--deep and --auto are alternatives"), both);
+        String lexical = runForStderr(2, "eval", q.toString(), "-i", idx, "--embedder", "none", "--modes", "LEXICAL", "--auto");
+        assertTrue(lexical.contains("--auto needs HYBRID"), lexical);
+    }
+
+    @Test
     void contextPrintsTheSurroundingTextAndStrayContextFlagsAreRefused(@TempDir Path tmp) throws Exception {
         Path docs = Files.createDirectories(tmp.resolve("docs"));
         Files.writeString(docs.resolve("a.md"), "# Guide\n\n## Setup\n\nInstall it first.\n\n## Errors\n\nERR_4521 means the disk is full.");

@@ -4,7 +4,7 @@ Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven mult
 vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
 rewriting, per-hit context and a deep (agentic) search. **M1** (useful core), **M2** (quality: rerankers,
 in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) and **M3**
-(graph: per-hit context, link-following) are done; **M4** (agent) is in progress, with `deep` search done.
+(graph: per-hit context, link-following) are done; **M4** (agent) is in progress, with `deep` and `auto` search done.
 `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from" sections, why each step
 was built the way it was. Read those before changing a step's behaviour.
 
@@ -29,7 +29,8 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
   links, rerank, context), `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
   fingerprint), chunkers (`RecursiveChunker`, `MarkdownChunker`, `FormatAwareChunker`), RRF,
   `ContextExpander`, `MarkdownLinks` and `LinkFollower` (links between documents), `CachingQueryRewriter`,
-  `agent.DeepSearch` (search, judge, search again, around ordinary searches).
+  `agent.DeepSearch` (search, judge, search again, around ordinary searches; `searchAuto` escalates only
+  when the keyword and vector searches disagree on the top document).
 - `needle-ingest`: `FileSystemSource`, `HtmlToMarkdown`, the `FileParser` hook.
 - `needle-embed`: OpenAI-compatible embedder, `HashingEmbedder` (offline, lexical only), HTTP reranker,
   `CachingEmbedder`. Plain `java.net.http` + Jackson.
@@ -39,7 +40,7 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 - `needle-anthropic`: `AnthropicQueryRewriter` and `AnthropicAgentPolicy` on the official Anthropic Java
   SDK (Haiku 5.5 by default), sharing client setup and error mapping in `Calls`.
 - `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
-- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` on `query` and `eval`.
+- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
 `anthropic`), so `needle-core` stays small.
