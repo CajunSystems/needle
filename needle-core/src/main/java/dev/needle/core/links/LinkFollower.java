@@ -31,8 +31,17 @@ public final class LinkFollower {
         this.documentChunks = documentChunks;
     }
 
-    /** @param candidates fused candidates, best first; the first {@code sources} are followed */
+    /** Follows links from every candidate's page to any indexed page. */
     public List<Hit> follow(List<Hit> candidates, int sources) {
+        return follow(candidates, sources, chunk -> true);
+    }
+
+    /**
+     * @param candidates fused candidates, best first; the first {@code sources} are followed
+     * @param allowed    which target chunks may be returned, e.g. the request's metadata filters, so a link
+     *                   cannot bring in a page the search itself would exclude
+     */
+    public List<Hit> follow(List<Hit> candidates, int sources, java.util.function.Predicate<Chunk> allowed) {
         List<Hit> top = candidates.subList(0, Math.min(sources, candidates.size()));
         Map<String, List<MarkdownLinks.Link>> links = outlinks.apply(top.stream().map(h -> h.chunk().id()).toList());
         Map<String, Optional<String>> docIds = new HashMap<>();
@@ -46,7 +55,9 @@ public final class LinkFollower {
                 }
                 List<Chunk> docChunks = chunks.computeIfAbsent(doc.get(), documentChunks);
                 Chunk target = target(docChunks, link.anchor(), candidates);
-                out.putIfAbsent(target.id(), new Hit(target, 0, Map.of()));
+                if (allowed.test(target)) {
+                    out.putIfAbsent(target.id(), new Hit(target, 0, Map.of()));
+                }
             }
         }
         return new ArrayList<>(out.values());
@@ -58,12 +69,12 @@ public final class LinkFollower {
 
     private static Chunk target(List<Chunk> doc, String anchor, List<Hit> candidates) {
         if (!anchor.isEmpty()) {
-            String want = MarkdownLinks.slug(anchor.replace('-', ' '));
+            String want = MarkdownLinks.anchorKey(anchor);
             for (Chunk c : doc) {
                 String section = c.metadata().get(MarkdownChunker.SECTION);
                 if (section != null) {
                     String[] headings = section.split(java.util.regex.Pattern.quote(MarkdownChunker.PATH_SEPARATOR));
-                    if (MarkdownLinks.slug(headings[headings.length - 1]).equals(want)) {
+                    if (MarkdownLinks.anchorKey(MarkdownLinks.slug(headings[headings.length - 1])).equals(want)) {
                         return c;
                     }
                 }

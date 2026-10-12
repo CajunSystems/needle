@@ -65,6 +65,41 @@ class LinksTest {
     }
 
     @Test
+    void anchorsMatchWhateverHyphensAGeneratorPutAtTheEnds() {
+        Map<String, List<Chunk>> docs = Map.of(
+                "a.md", List.of(md("a.md", 0, "A", "[mkdocs](cli.md#-locked) [github](cli.md#--locked)")),
+                "cli.md", List.of(md("cli.md", 0, "CLI", "intro"), md("cli.md", 1, "CLI > `--locked`", "fail if stale")));
+        LinkFollower follower = new LinkFollower(
+                ids -> Map.of("a.md#0", MarkdownLinks.extract(docs.get("a.md").get(0).text(), "a.md")),
+                id -> docs.getOrDefault(id, List.of()));
+        List<Hit> linked = follower.follow(List.of(new Hit(docs.get("a.md").get(0), 1, Map.of())), 10);
+        assertEquals(List.of("cli.md#1"), linked.stream().map(h -> h.chunk().id()).toList());
+    }
+
+    @Test
+    void aLinkCannotBringInAPageTheFiltersExclude() {
+        try (Needle n = Needle.builder().chunker(new FormatAwareChunker()).build()) {
+            n.indexAll(List.of(
+                    new Document("en.md", "# Guide\n\nLock with uv; see [German](de.md).", Map.of("format", "markdown", "lang", "en")),
+                    new Document("de.md", "# Anleitung\n\nSperren mit uv.", Map.of("format", "markdown", "lang", "de"))));
+            SearchResult r = n.search(SearchRequest.of("lock with uv").withMode(SearchMode.LEXICAL)
+                    .withFilters(Map.of("lang", "en")).withFollowLinks(true));
+            assertTrue(r.hits().stream().allMatch(h -> h.chunk().docId().equals("en.md")), r.hits().toString());
+        }
+    }
+
+    @Test
+    void customRrfWeightsKeepTheLinksWeightUnlessTheyNameIt() {
+        dev.needle.core.fusion.ReciprocalRankFusion rrf = new dev.needle.core.fusion.ReciprocalRankFusion(60, Map.of("semantic", 2.0));
+        Chunk c = md("a.md", 0, "A", "x");
+        double linksOnly = rrf.fuse(Map.of("links", List.of(new Hit(c, 1, Map.of()))), 1).get(0).score();
+        assertEquals(0.25 / 61, linksOnly, 1e-12);
+        double overridden = new dev.needle.core.fusion.ReciprocalRankFusion(60, Map.of("links", 1.0))
+                .fuse(Map.of("links", List.of(new Hit(c, 1, Map.of()))), 1).get(0).score();
+        assertEquals(1.0 / 61, overridden, 1e-12);
+    }
+
+    @Test
     void searchFollowsLinksAndAnOldIndexRefusesTo(@TempDir Path dir) {
         try (Needle n = Needle.builder().chunker(new FormatAwareChunker()).build()) {
             n.indexAll(List.of(

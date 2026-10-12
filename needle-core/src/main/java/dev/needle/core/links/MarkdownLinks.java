@@ -98,6 +98,16 @@ public final class MarkdownLinks {
         return List.of(p, p + ".md", p + "/index.md", p + "/README.md");
     }
 
+    /**
+     * The form in which an anchor and a heading slug are compared: generators disagree on hyphens at the
+     * ends and in runs ({@code `--locked`} is {@code #-locked} in MkDocs, {@code #--locked} on GitHub), so
+     * runs collapse to one hyphen and hyphens at either end are dropped, on both sides.
+     */
+    public static String anchorKey(String anchorOrSlug) {
+        return URLDecoder.decode(anchorOrSlug.replace("+", "%2B"), StandardCharsets.UTF_8)
+                .toLowerCase(Locale.ROOT).replaceAll("-+", "-").replaceAll("^-|-$", "");
+    }
+
     /** The anchor a heading gets in common static-site generators (Python-Markdown / MkDocs, GitHub). */
     public static String slug(String heading) {
         String ascii = Normalizer.normalize(heading, Normalizer.Form.NFKD).replaceAll("\\p{M}", "");

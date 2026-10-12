@@ -238,7 +238,10 @@ public final class Needle implements Closeable {
             if (request.followLinks()) {
                 // The pages the best candidates link to become one more list, fused with the rest.
                 long tl = System.nanoTime();
-                List<Hit> linked = new LinkFollower(index::outlinks, index::documentChunks).follow(candidates, LINK_SOURCES);
+                // Linked pages obey the request's filters like every retriever does.
+                Map<String, String> filters = request.filters();
+                List<Hit> linked = new LinkFollower(index::outlinks, index::documentChunks).follow(candidates, LINK_SOURCES,
+                        c -> filters.entrySet().stream().allMatch(f -> f.getValue().equals(c.metadata().get(f.getKey()))));
                 lists.put(ReciprocalRankFusion.LINKS, linked);
                 candidates = fuser.fuse(lists, total + linked.size());
                 stages.add(stage("links", tl, linked.size()));
