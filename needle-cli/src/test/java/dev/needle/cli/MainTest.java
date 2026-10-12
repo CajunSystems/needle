@@ -310,6 +310,23 @@ class MainTest {
     }
 
     @Test
+    void serveRefusesAMissingIndexAndFlagsWithoutEffect(@TempDir Path tmp) throws Exception {
+        String missing = runForStderr(2, "serve", "-i", tmp.resolve("nope").toString(), "--embedder", "none");
+        assertTrue(missing.contains("No index at") && missing.contains("--writable"), missing);
+
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("a.md"), "alpha");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+        String chunker = runForStderr(2, "serve", "-i", idx, "--embedder", "none", "--chunker", "markdown");
+        assertTrue(chunker.contains("--chunker has no effect without --writable"), chunker);
+        String auto = runForStderr(2, "serve", "-i", idx, "--embedder", "none", "--auto");
+        assertTrue(auto.contains("start the server with --deep"), auto);
+        String blank = runForStderr(2, "serve", "-i", idx, "--embedder", "none", "--token", " ");
+        assertTrue(blank.contains("--token is blank"), blank);
+    }
+
+    @Test
     void contextPrintsTheSurroundingTextAndStrayContextFlagsAreRefused(@TempDir Path tmp) throws Exception {
         Path docs = Files.createDirectories(tmp.resolve("docs"));
         Files.writeString(docs.resolve("a.md"), "# Guide\n\n## Setup\n\nInstall it first.\n\n## Errors\n\nERR_4521 means the disk is full.");

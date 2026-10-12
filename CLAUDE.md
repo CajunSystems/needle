@@ -5,7 +5,8 @@ vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with op
 rewriting, per-hit context, a deep (agentic) search and an MCP server. **M1** (useful core), **M2**
 (quality: rerankers, in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query
 rewriting), **M3** (graph: per-hit context, link-following) and **M4** (agent: `deep` and `auto` search, an
-MCP server) are done.
+MCP server) are done; **M5** (developer experience: HTTP API, Python client, Spring Boot starter) is in
+progress.
 `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from" sections, why each step
 was built the way it was. Read those before changing a step's behaviour.
 
@@ -42,11 +43,13 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
   SDK (Haiku 5.5 by default), sharing client setup and error mapping in `Calls`.
 - `needle-mcp`: `NeedleMcpServer`, the `search` and `read_document` tools over stdio on the official MCP
   Java SDK; `SearchTools` holds the tool logic without the protocol.
+- `needle-server`: `NeedleHttpServer` (JSON over HTTP on the JDK server, `docs/api.md`); `Api` holds the
+  operations without HTTP.
 - `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
-- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`; `mcp` serves an index.
+- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`; `mcp` and `serve` serve an index.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
-`anthropic`, `mcp`), so `needle-core` stays small.
+`anthropic`, `mcp`, `server`), so `needle-core` stays small.
 
 ## Key invariants
 
@@ -76,6 +79,8 @@ Optional capabilities with heavy or networked dependencies live in their own mod
   never a rewrite (a deep search's follow-up rounds are searches of their own queries).
 - **The MCP server writes only protocol messages to stdout,** and returns tool failures as error results
   rather than ending the session.
+- **The HTTP server is read-only and loopback-only by default;** another address needs a token. API
+  errors are JSON with a 4xx status and a message that says what to change.
 - **Resources are released:** index locks (a failed open must release `write.lock`), ONNX sessions,
   HTTP clients, Tika's worker threads.
 
