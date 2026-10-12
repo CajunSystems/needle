@@ -1,0 +1,94 @@
+# Needle: notes for Claude
+
+Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven multi-module): BM25 and dense
+vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
+rewriting. **M1** (useful core) and **M2** (quality: rerankers, in-process ONNX
+embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) are done; **M3** (graph)
+is in progress. `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from"
+sections, why each step was built the way it was. Read those before changing a step's behaviour.
+
+## Build & test
+
+```bash
+./mvnw verify                          # full reactor + tests (no Maven install needed)
+./mvnw -pl needle-core -am install     # one module and what it depends on
+NEEDLE_ONNX_TEST=download ./mvnw verify   # also run the model-backed tests (downloads ~220 MB once)
+```
+
+Model-backed tests (`needle-onnx`) skip when the models are not cached under `~/.needle/models`; CI sets
+`NEEDLE_ONNX_TEST=download` so they always run there. `NEEDLE_ONNX_THREADS` caps ONNX Runtime's threads.
+The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
+
+## Architecture (where things live)
+
+- `needle-api`: the model (`Document`, `Chunk`, `Hit`, `SearchRequest`, `Trace`) and the SPIs
+  (`Embedder`, `Reranker`, `QueryRewriter`, `Chunker`, `Fuser`, `DocumentSource`). Keep public
+  signatures working: add record components with the old constructors kept, add SPI methods as defaults.
+- `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, rerank),
+  `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
+  fingerprint), chunkers (`RecursiveChunker`, `MarkdownChunker`, `FormatAwareChunker`), RRF,
+  `CachingQueryRewriter`.
+- `needle-ingest`: `FileSystemSource`, `HtmlToMarkdown`, the `FileParser` hook.
+- `needle-embed`: OpenAI-compatible embedder, `HashingEmbedder` (offline, lexical only), HTTP reranker,
+  `CachingEmbedder`. Plain `java.net.http` + Jackson.
+- `needle-onnx`: in-process embedder and cross-encoder with ONNX Runtime and a WordPiece tokenizer;
+  models are pinned by revision and SHA-256. The only native dependency.
+- `needle-tika`: PDF/Office/OpenDocument/RTF/EPUB parsing through Tika, converted to Markdown.
+- `needle-anthropic`: `AnthropicQueryRewriter` on the official Anthropic Java SDK (Haiku 5.5 by default).
+- `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`), `Evaluator`, `EvalQuery`.
+- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`.
+
+Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
+`anthropic`), so `needle-core` stays small.
+
+## Key invariants
+
+- **An index only works with the embedder that built it.** It records the vector size and the embedder's
+  `fingerprint()` and refuses a different one, on writable and read-only opens. An index from before
+  fingerprints stays size-checked and is never given one after the fact. A fingerprint must cover
+  everything that changes the vectors and must be cheap (no network or model calls).
+- **Opening an existing index writes nothing by itself,** and a read-only open takes no lock and writes
+  nothing, so queries can run alongside an indexer.
+- **Failures are explicit.** In the CLI a bad flag, a mismatched index or an API error is a one-line
+  message and exit 2, never a stack trace. A flag that has no effect in the given combination is refused,
+  not ignored. Nothing silently degrades into a result that looks clean; the documented exceptions are
+  HYBRID falling back to LEXICAL on an index without vectors, and a refused or cut-off query rewrite
+  searching the original query.
+- **Files are untrusted input.** Parsing excludes OCR and external-process parsers, does not parse
+  embedded documents, and turns oversized, slow or pathological files into skips with a reason. An
+  interrupt, too many stuck parses, or a class-loading or JVM error stops the run instead of being
+  reported as one unreadable file (out-of-memory and stack overflow are reported per file, with the cause).
+- **The default path needs no key and no network.** Remote embedders, rerankers and the query rewriter
+  are opt-in. Default to the fast path; slow stages (rewriting) are per-request options.
+- **The reranker always scores against the original query,** whatever the rewriter added.
+- **Resources are released:** index locks (a failed open must release `write.lock`), ONNX sessions,
+  HTTP clients, Tika's worker threads.
+
+## Measuring changes (the bar for anything that claims to improve quality)
+
+- Eval sets live in `docs/eval/` with steps to reproduce: `uv-docs-0.8.0.jsonl` (35 single-page queries)
+  and `uv-docs-0.8.0-multipage.jsonl` (29 multi-page queries with answer phrases). Queries and labels are
+  written **before** the runs they measure, and their caveats (self-labelled, small) are stated.
+- A quality claim in the docs states its set, the paired-bootstrap 95% CI of the difference, how many
+  queries got better and worse, and the caveats. Absolute baselines carry no CI; differences do.
+- A change that cannot be measured on an existing set either adds one (labelled first) or says plainly
+  that it is not measured.
+
+## Conventions
+
+- Match the surrounding code: comment density, naming, idioms. Javadoc explains why, not what.
+- Tests come with every change; a test must test what its name claims.
+- Commit messages and PR descriptions explain the reasoning and the measured result; review fixes go in
+  a follow-up commit on the same PR, with a reply on each review comment.
+- Never commit user documents or anything derived from them; test fixtures are generated or synthetic.
+
+## CI
+
+- `.github/workflows/build.yml`: `./mvnw verify` on Linux x64 (pinned and current ONNX Runtime) and
+  macOS arm64, with the model-backed tests.
+- `.github/workflows/claude-code-review.yml`: an automatic review on every PR, against this file. Its
+  summary comment ends with `<!-- needle-claude-review -->`, and the job fails when no such comment is
+  posted, so a skipped review shows red. The action only runs when the workflow file matches `main`, so
+  a PR that changes it gets no review (red) until it merges.
+- `.github/workflows/claude.yml`: answers `@claude` mentions in issues and PRs. Any comment that contains
+  the handle, even inside backticks, starts a run; refer to it as "the mention workflow" in prose.
