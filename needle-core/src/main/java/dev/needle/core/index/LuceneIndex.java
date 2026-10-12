@@ -309,6 +309,8 @@ public final class LuceneIndex implements Closeable {
             searchers.maybeRefresh();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (org.apache.lucene.store.AlreadyClosedException e) {
+            throw new IllegalStateException("This index is closed.", e);   // not a replaced index
         } catch (IllegalStateException e) {
             // Ours from the searcher factory, or Lucene's own when the new index reuses the old segment names;
             // either way the previous searcher stays in place.

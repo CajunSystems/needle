@@ -294,6 +294,17 @@ class NeedleTest {
     }
 
     @Test
+    void refreshingAClosedIndexSaysItIsClosed(@TempDir Path dir) {
+        try (Needle writer = Needle.builder().indexDir(dir).build()) {
+            writer.index(new Document("a", "alpha"));
+        }
+        Needle reader = Needle.builder().indexDir(dir).readOnly(true).build();
+        reader.close();
+        IllegalStateException e = assertThrows(IllegalStateException.class, reader::refresh);
+        assertEquals("This index is closed.", e.getMessage());
+    }
+
+    @Test
     void readOnlyDoesNotAskTheEmbedderForDimensions(@TempDir Path dir) {
         try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
             n.indexAll(CORPUS);
