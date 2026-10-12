@@ -174,16 +174,21 @@ class DeepSearchTest {
 
     @Test
     void groupingKeepsOnePassagePerDocumentAndTheKeptOneWins() {
-        AgentPolicy policy = scripted(round -> {
-            String second = shown.get(0).stream().filter(h -> h.chunk().docId().equals("install.md"))
-                    .reduce((a, b) -> b).orElseThrow().chunk().id();
-            return new Decision(true, List.of(second), List.of());
-        });
-        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT)
-                .search(request("install update").withGroupByDocument(true));
+        // Across rounds two chunks of one page can be found; fusion ranks a.md#0 first, the policy kept a.md#1.
+        Hit a0 = hit("a.md", 0), a1 = hit("a.md", 1), b0 = hit("b.md", 0);
+        List<Hit> ranked = DeepSearch.rank(List.of(a1), List.of(a0, b0, a1), true);
 
-        assertEquals(docs(r).size(), docs(r).stream().distinct().count(), "one hit per document: " + docs(r));
-        assertEquals(1, r.hits().get(0).stageRanks().get(DeepSearch.KEPT));
+        assertEquals(List.of("a.md#1", "b.md#0"), ranked.stream().map(h -> h.chunk().id()).toList(),
+                "the kept chunk represents its page; the higher-fused a.md#0 is dropped");
+        assertEquals(1, ranked.get(0).stageRanks().get(DeepSearch.KEPT));
+        assertEquals(List.of("a.md#1", "a.md#0", "b.md#0"),
+                DeepSearch.rank(List.of(a1), List.of(a0, b0, a1), false).stream().map(h -> h.chunk().id()).toList(),
+                "without grouping both chunks stay, the kept one first");
+    }
+
+    private static Hit hit(String doc, int ordinal) {
+        return new Hit(new dev.needle.api.model.Chunk(doc + "#" + ordinal, doc, ordinal, "text " + ordinal,
+                java.util.Map.of()), 1, java.util.Map.of());
     }
 
     @Test
