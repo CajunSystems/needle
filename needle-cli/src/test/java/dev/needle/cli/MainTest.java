@@ -322,6 +322,8 @@ class MainTest {
         assertTrue(chunker.contains("--chunker has no effect without --writable"), chunker);
         String auto = runForStderr(2, "serve", "-i", idx, "--embedder", "none", "--auto");
         assertTrue(auto.contains("start the server with --deep"), auto);
+        String blank = runForStderr(2, "serve", "-i", idx, "--embedder", "none", "--token", " ");
+        assertTrue(blank.contains("--token is blank"), blank);
     }
 
     @Test

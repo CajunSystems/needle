@@ -114,6 +114,8 @@ class NeedleHttpServerTest {
         assertError(404, "no such endpoint", call("GET", "/v1/nope", null));
         assertError(404, "under /v1/", call("GET", "/", null));
         assertError(400, "id query parameter is required", call("GET", "/v1/document", null));
+        // The JDK server refuses a malformed escape itself, before the handler; a 400 either way, never a 409.
+        assertEquals(400, rawStatus("GET /v1/document?id=50%zz"));
         assertError(400, "format must be", call("PUT", id("a.txt"), Map.of("text", "x", "format", "pdf")));
         assertError(400, "unknown field \"context.neighbors\"",
                 call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("neighbors", 3))));
@@ -121,6 +123,16 @@ class NeedleHttpServerTest {
                 call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("mode", "section", "neighbours", 3))));
         assertError(400, "context.max_chars has no effect with mode none",
                 call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("mode", "none", "max_chars", 50))));
+    }
+
+    /** Sends a request line as written, since java.net.URI refuses a malformed escape before sending. */
+    private int rawStatus(String requestLine) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", server.port())) {
+            socket.getOutputStream().write((requestLine + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return Integer.parseInt(response.substring(9, 12));
+        }
     }
 
     private static void assertError(int status, String message, Reply r) {

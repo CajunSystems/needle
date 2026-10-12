@@ -78,6 +78,11 @@ final class ServeCommand implements Callable<Integer> {
             return 2;
         }
         String secret = token != null ? token : env.apply("NEEDLE_TOKEN");
+        if (secret != null && secret.isBlank()) {
+            // A blank token would disable authentication while looking like it was set.
+            System.err.println((token != null ? "--token" : "NEEDLE_TOKEN") + " is blank; give a token or leave it unset");
+            return 2;
+        }
         try {
             rerank.validate(); // before loading the embedder, which may mean a download
             rewriter.validate();
