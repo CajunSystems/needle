@@ -254,7 +254,10 @@ public final class Needle implements Closeable {
             // Document-level search: if crowded chunks left too few distinct documents and a retriever
             // still had more to give, fetch deeper (once, before the reranker runs).
             int fetched = pool;
-            boolean moreAvailable = lists.values().stream().anyMatch(l -> l.size() >= fetched);
+            // Only the retrievers' lists count: the links list is not cut at the pool size.
+            boolean moreAvailable = lists.entrySet().stream()
+                    .filter(e -> !e.getKey().equals(ReciprocalRankFusion.LINKS))
+                    .anyMatch(e -> e.getValue().size() >= fetched);
             // Also stop when the deeper fetch brought no new documents: going deeper again won't either.
             boolean grew = candidates.size() > previousCandidates;
             previousCandidates = candidates.size();
