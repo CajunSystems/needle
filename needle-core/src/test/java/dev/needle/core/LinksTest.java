@@ -36,6 +36,13 @@ class LinksTest {
     }
 
     @Test
+    void malformedPercentEscapesAreKeptAsWrittenNotThrown() {
+        assertEquals(List.of(new Link("docs/100%.md", "50%-off"), new Link("docs/a b.md", "")),
+                MarkdownLinks.extract("[x](100%.md#50%-off) [y](a%20b.md)", "docs/page.md"));
+        assertEquals("50%-off", MarkdownLinks.anchorKey("50%-off"));
+    }
+
+    @Test
     void anchorsAreTheSlugsStaticSiteGeneratorsGiveHeadings() {
         assertEquals("the-lockfile", MarkdownLinks.slug("The lockfile"));
         assertEquals("uvlock", MarkdownLinks.slug("`uv.lock`"));

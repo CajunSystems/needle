@@ -56,7 +56,7 @@ public final class MarkdownLinks {
             if (query >= 0) {
                 path = path.substring(0, query);
             }
-            String resolved = resolve(fromDocId, URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8));
+            String resolved = resolve(fromDocId, decode(path));
             if (resolved != null && !resolved.isEmpty()) {
                 links.add(new Link(resolved, anchor));
             }
@@ -104,8 +104,19 @@ public final class MarkdownLinks {
      * runs collapse to one hyphen and hyphens at either end are dropped, on both sides.
      */
     public static String anchorKey(String anchorOrSlug) {
-        return URLDecoder.decode(anchorOrSlug.replace("+", "%2B"), StandardCharsets.UTF_8)
-                .toLowerCase(Locale.ROOT).replaceAll("-+", "-").replaceAll("^-|-$", "");
+        return decode(anchorOrSlug).toLowerCase(Locale.ROOT).replaceAll("-+", "-").replaceAll("^-|-$", "");
+    }
+
+    /**
+     * Percent-decodes a link part, keeping it as written when the escapes are malformed ({@code 100%.md}):
+     * links come from untrusted files, so one bad link must not fail indexing or a search.
+     */
+    static String decode(String s) {
+        try {
+            return URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return s;
+        }
     }
 
     /** The anchor a heading gets in common static-site generators (Python-Markdown / MkDocs, GitHub). */
