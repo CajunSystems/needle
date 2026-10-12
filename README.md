@@ -310,14 +310,14 @@ heading path, a chunker's overlap).
 
 On the multi-page uv set (29 queries, HYBRID), `answer@5` goes from 0.486 to:
 
-| context | text returned (`chars@5`) | `answer@5` | difference, paired bootstrap 95% CI |
-|---|---|---|---|
-| none | 3,681 | 0.486 | |
-| `section()` | 7,696 | 0.672 | +0.187 [+0.092, +0.299] |
-| `neighbours(1)` | 9,177 | 0.704 | +0.218 [+0.115, +0.339] |
-| `neighbours(2)` | 14,436 | 0.759 | +0.273 [+0.164, +0.397] |
+| context | text returned (`chars@5`) | `answer@5` | difference, paired bootstrap 95% CI | queries better / worse |
+|---|---|---|---|---|
+| none | 3,681 | 0.486 | | |
+| `section()` | 7,696 | 0.672 | +0.187 [+0.092, +0.299] | 12 / 0 |
+| `neighbours(1)` | 9,177 | 0.704 | +0.218 [+0.115, +0.339] | 13 / 0 |
+| `neighbours(2)` | 14,436 | 0.759 | +0.273 [+0.164, +0.397] | 16 / 0 |
 
-No query got worse, and recall and nDCG are unchanged by construction. At equal text the two modes are
+Recall and nDCG are unchanged by construction (context is added after ranking). At equal text the two modes are
 about even (`neighbours(1)` capped at 2,000 characters returns 7,917 characters for 0.684, against
 `section()`'s 7,696 for 0.672), so choose by how much text the reader can take. It costs about 4 ms per query here.
 

@@ -104,8 +104,8 @@ Notes from M3 (2):
 - **`chars@k` is reported next to `answer@k`,** because returning more text trivially finds more answers;
   improvements are read at equal text, where section and neighbours are about even.
 - **Measured (29 queries, self-labelled):** HYBRID answer@5 0.486 -> 0.704 with one neighbour
-  (CI [+0.115, +0.339]) at 2.5x the text, 0.672 with the section (CI [+0.092, +0.299]) at 2.1x; no query
-  worse. The ceiling for one chunk per page was 0.871; context lifts that ceiling rather than ranking.
+  (CI [+0.115, +0.339]; 13 queries better, 0 worse) at 2.5x the text, 0.672 with the section
+  (CI [+0.092, +0.299]; 12 better, 0 worse) at 2.1x. The ceiling for one chunk per page was 0.871; context lifts that ceiling rather than ranking.
 
 **M2 is delivered as several PRs, eval harness first** so every later change can be measured:
 (1) eval harness - *done*; (2) reranking pipeline: `rerankDepth`, remote HTTP reranker, `eval` with/without
