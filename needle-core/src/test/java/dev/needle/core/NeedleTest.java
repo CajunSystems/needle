@@ -268,6 +268,32 @@ class NeedleTest {
     }
 
     @Test
+    void anIndexWithChangedSettingsIsNeverPublishedToSearchesAndTheOldSnapshotKeepsWorking(@TempDir Path dir)
+            throws Exception {
+        try (Needle first = Needle.builder().indexDir(dir).build()) {
+            first.index(new Document("a", "alpha"));
+        }
+        try (Needle reader = Needle.builder().indexDir(dir).readOnly(true).build()) {
+            // A commit that records other settings (here a vector size) than the ones the reader opened with.
+            try (var fs = org.apache.lucene.store.FSDirectory.open(dir);
+                    var w = new org.apache.lucene.index.IndexWriter(fs, new org.apache.lucene.index.IndexWriterConfig())) {
+                var doc = new org.apache.lucene.document.Document();
+                doc.add(new org.apache.lucene.document.StringField("id", "z#0", org.apache.lucene.document.Field.Store.YES));
+                doc.add(new org.apache.lucene.document.StringField("docId", "z", org.apache.lucene.document.Field.Store.YES));
+                w.addDocument(doc);
+                w.setLiveCommitData(Map.of("needle.vectorDims", "4", "needle.links", "1").entrySet());
+                w.commit();
+            }
+            IllegalStateException e = assertThrows(IllegalStateException.class, reader::refresh);
+            assertTrue(e.getMessage().contains("replaced"), e.getMessage());
+            assertFalse(reader.documentIds().contains("z"), "the refused commit was never made visible");
+            assertEquals("a", reader.search(SearchRequest.of("alpha").withMode(SearchMode.LEXICAL)).hits().get(0)
+                    .chunk().docId(), "searches keep the snapshot that was open");
+            assertThrows(IllegalStateException.class, reader::refresh, "and every later refresh refuses too");
+        }
+    }
+
+    @Test
     void readOnlyDoesNotAskTheEmbedderForDimensions(@TempDir Path dir) {
         try (Needle n = Needle.builder().indexDir(dir).embedder(new ConceptEmbedder()).build()) {
             n.indexAll(CORPUS);
