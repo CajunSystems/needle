@@ -96,6 +96,9 @@ class NeedleHttpServerTest {
         JsonNode hit = call("POST", "/v1/search", Map.of("query", "cache clean", "mode", "lexical",
                 "context", Map.of("mode", "section", "max_chars", 500))).body().at("/hits/0");
         assertEquals("Page", hit.at("/metadata/title").asText());
+        call("PUT", id("README.MD"), Map.of("text", "# Readme\n\nhello"));
+        assertEquals("markdown", call("GET", id("README.MD"), null).body().at("/metadata/format").asText(),
+                "the extension is matched ignoring case");
         assertTrue(hit.has("context"), hit.toString());
     }
 
@@ -117,6 +120,10 @@ class NeedleHttpServerTest {
         // The JDK server refuses a malformed escape itself, before the handler; a 400 either way, never a 409.
         assertEquals(400, rawStatus("GET /v1/document?id=50%zz"));
         assertError(400, "format must be", call("PUT", id("a.txt"), Map.of("text", "x", "format", "pdf")));
+        call("PUT", id("kept.txt"), Map.of("text", "keep me"));
+        assertError(400, "text is empty; to remove a document, DELETE it", call("PUT", id("kept.txt"), Map.of("text", " ")));
+        assertError(400, "after converting the HTML", call("PUT", id("e.html"), Map.of("text", "<html><body></body></html>")));
+        assertEquals(200, call("GET", id("kept.txt"), null).status(), "the refused PUT left the document in place");
         assertError(400, "unknown field \"context.neighbors\"",
                 call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("neighbors", 3))));
         assertError(400, "context.neighbours only applies to mode neighbours",

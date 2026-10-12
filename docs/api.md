@@ -64,7 +64,8 @@ chunking repeats.
 
 `{"text": "...", "metadata": {...}, "format": "markdown" | "html" | "text"}`. `format` defaults from the id:
 `.md` / `.markdown` is Markdown, `.html` / `.htm` HTML (converted to Markdown, its `<title>` kept as
-`title` metadata), anything else text. Replaces the document if it exists. Returns `{"id", "chunks"}`.
+`title` metadata), anything else text; extensions match ignoring case. Replaces the document if it exists.
+Empty text is refused (DELETE removes a document). Returns `{"id", "chunks"}`.
 
 ## `DELETE /v1/document?id=...` (writable servers)
 

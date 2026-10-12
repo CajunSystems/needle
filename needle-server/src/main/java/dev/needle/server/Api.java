@@ -208,9 +208,10 @@ final class Api {
             throw ApiException.badRequest("text is required");
         }
         Map<String, String> metadata = new LinkedHashMap<>(b.metadata() == null ? Map.of() : b.metadata());
+        String ext = id.toLowerCase(Locale.ROOT);   // README.MD is Markdown, as for `needle index`
         String format = Objects.requireNonNullElse(b.format(),
-                id.endsWith(".md") || id.endsWith(".markdown") ? "markdown"
-                        : id.endsWith(".html") || id.endsWith(".htm") ? "html" : "text").toLowerCase(Locale.ROOT);
+                ext.endsWith(".md") || ext.endsWith(".markdown") ? "markdown"
+                        : ext.endsWith(".html") || ext.endsWith(".htm") ? "html" : "text").toLowerCase(Locale.ROOT);
         String text = b.text();
         switch (format) {
             case "markdown", "text" -> metadata.put(FormatAwareChunker.FORMAT, format);
@@ -224,6 +225,11 @@ final class Api {
                 }
             }
             default -> throw ApiException.badRequest("format must be markdown, html or text");
+        }
+        if (text.isBlank()) {
+            // Indexing nothing would quietly delete an existing document under this id.
+            throw ApiException.badRequest("text is empty" + (format.equals("html") ? " after converting the HTML" : "")
+                    + "; to remove a document, DELETE it");
         }
         needle.index(new Document(id, text, metadata));
         return Map.of("id", id, "chunks", needle.documentChunks(id).size());
