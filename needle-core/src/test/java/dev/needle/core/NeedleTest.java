@@ -12,6 +12,7 @@ import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
 import dev.needle.api.model.Trace;
 import dev.needle.api.spi.QueryRewriter;
+import dev.needle.core.chunk.RecursiveChunker;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -444,6 +445,27 @@ class NeedleTest {
     @Test
     void rerankDepthMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> Needle.builder().rerankDepth(0));
+    }
+
+    // ---- context ----
+
+    @Test
+    void contextAddsTheSurroundingTextWithoutChangingTheRanking() {
+        Document longDoc = new Document("guide", "Intro paragraph about setup.\n\nThe ERR_4521 code means the disk "
+                + "is full.\n\nFree space with the cleanup command.");
+        try (Needle n = Needle.builder().chunker(new RecursiveChunker(40, 0)).build()) {
+            n.indexAll(List.of(longDoc));
+            SearchRequest base = SearchRequest.of("ERR_4521").withMode(SearchMode.LEXICAL).withTopK(1);
+
+            SearchResult plain = n.search(base);
+            SearchResult wide = n.search(base.withContext(dev.needle.api.model.HitContext.neighbours(1)));
+
+            assertEquals(plain.hits().get(0).chunk(), wide.hits().get(0).chunk());
+            assertEquals(null, plain.hits().get(0).context());
+            assertTrue(wide.hits().get(0).text().contains("Intro") && wide.hits().get(0).text().contains("cleanup"),
+                    wide.hits().get(0).text());
+            assertEquals("context", wide.trace().stages().get(wide.trace().stages().size() - 1).name());
+        }
     }
 
     // ---- query rewriting ----

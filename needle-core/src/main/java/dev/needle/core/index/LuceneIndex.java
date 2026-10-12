@@ -325,6 +325,23 @@ public final class LuceneIndex implements Closeable {
         });
     }
 
+    /** Every chunk of one document, in order. */
+    public List<Chunk> documentChunks(String docId) {
+        return withSearcher(searcher -> {
+            try {
+                TopDocs top = searcher.search(new TermQuery(new Term(F_DOC_ID, docId)), Integer.MAX_VALUE);
+                List<Chunk> chunks = new ArrayList<>(top.scoreDocs.length);
+                for (ScoreDoc sd : top.scoreDocs) {
+                    chunks.add(fromLucene(searcher.storedFields().document(sd.doc)));
+                }
+                chunks.sort(java.util.Comparator.comparingInt(Chunk::ordinal));
+                return chunks;
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
     public int chunkCount() {
         return withSearcher(s -> s.getIndexReader().numDocs());
     }

@@ -1,5 +1,6 @@
 package dev.needle.cli;
 
+import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
@@ -62,6 +63,9 @@ final class EvalCommand implements Callable<Integer> {
     @Mixin
     RewriterOptions rewriter;
 
+    @Mixin
+    ContextOptions context;
+
     @Override
     public Integer call() {
         if (!Files.isDirectory(options.indexDir)) {
@@ -86,6 +90,7 @@ final class EvalCommand implements Callable<Integer> {
 
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        context.build(); // validate flags before loading anything
         Embedder embedder = options.build();
         try {
             return evaluate(queries, evaluator, embedder);
@@ -143,12 +148,16 @@ final class EvalCommand implements Callable<Integer> {
             for (SearchMode mode : toRun) {
                 // One Needle (one index snapshot, same cached query vectors and rewrites); only the rewrite
                 // and rerank stages differ between columns.
+                HitContext hitContext = context.build();
                 for (boolean rewrite : rewrites == null ? List.of(false) : List.of(false, true)) {
-                    Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite));
-                    String label = mode.name() + (rewrite ? "+rewrite" : "");
-                    reports.add(evaluator.run(label, searcher, queries, mode, false));
-                    if (rerank.enabled()) {
-                        reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                    for (boolean withContext : context.enabled() ? List.of(false, true) : List.of(false)) {
+                        Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite)
+                                .withContext(withContext ? hitContext : HitContext.NONE));
+                        String label = mode.name() + (rewrite ? "+rewrite" : "") + (withContext ? "+context" : "");
+                        reports.add(evaluator.run(label, searcher, queries, mode, false));
+                        if (rerank.enabled()) {
+                            reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                        }
                     }
                 }
             }

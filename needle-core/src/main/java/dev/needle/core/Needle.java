@@ -3,6 +3,7 @@ package dev.needle.core;
 import dev.needle.api.model.Chunk;
 import dev.needle.api.model.Document;
 import dev.needle.api.model.Hit;
+import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
@@ -13,6 +14,7 @@ import dev.needle.api.spi.Fuser;
 import dev.needle.api.spi.QueryRewriter;
 import dev.needle.api.spi.Reranker;
 import dev.needle.core.chunk.RecursiveChunker;
+import dev.needle.core.context.ContextExpander;
 import dev.needle.core.fusion.ReciprocalRankFusion;
 import dev.needle.core.index.LuceneIndex;
 import java.io.Closeable;
@@ -249,6 +251,12 @@ public final class Needle implements Closeable {
         Reranker active = rerankOn ? reranker : Reranker.noop();
         List<Hit> ranked = active.rerank(request.query(), candidates.subList(0, Math.min(candidates.size(), needed)), topK);
         stages.add(stage("rerank", t, ranked.size()));
+
+        if (request.context().mode() != HitContext.Mode.NONE) {
+            t = System.nanoTime();
+            ranked = new ContextExpander(index::documentChunks).expand(ranked, request.context());
+            stages.add(stage("context", t, ranked.size()));
+        }
 
         return new SearchResult(ranked, new Trace(stages));
     }

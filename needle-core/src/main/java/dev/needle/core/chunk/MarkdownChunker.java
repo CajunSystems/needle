@@ -31,7 +31,8 @@ public final class MarkdownChunker implements Chunker {
     /** Metadata key holding a chunk's heading path, e.g. {@code Install > macOS}. */
     public static final String SECTION = "section";
 
-    private static final String PATH_SEPARATOR = " > ";
+    /** Separates headings in a {@link #SECTION} path. */
+    public static final String PATH_SEPARATOR = " > ";
     private static final Pattern ATX = Pattern.compile("^ {0,3}(#{1,6})(?:[ \\t]+(.*?))?(?:[ \\t]+#+)?[ \\t]*$");
     private static final Pattern SETEXT = Pattern.compile("^ {0,3}(=+|-+)[ \\t]*$");
     private static final Pattern YAML_KEY = Pattern.compile("^[A-Za-z0-9_\"'][^:]*:(\\s|$)");

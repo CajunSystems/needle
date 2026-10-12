@@ -287,6 +287,40 @@ names the list that found each hit (`lexical:r2`, `semantic:hyde`, ...).
 query once and reports that time separately from search latency. `SearchRequest.withRewrite(false)` skips
 the rewriter for one request.
 
+## Context per hit
+
+A hit's chunk is sized for ranking, not for reading: the answer often continues in the next chunk or
+elsewhere in the section. `withContext` adds the surrounding text to each returned hit, read via
+`Hit.text()`; ranking is unaffected.
+
+```java
+needle.search(SearchRequest.of("pin the python version")
+        .withContext(HitContext.neighbours(1)));      // or HitContext.section(); .withMaxChars(2000)
+```
+
+```bash
+needle query "pin the python version" --context neighbours        # --context-neighbours 2, --context-chars 2000
+needle eval queries.jsonl --context section                         # adds MODE+context columns
+```
+
+`neighbours(n)` adds up to n chunks before and after; `section()` adds the chunks that share the hit's
+Markdown heading path or sit under it (plain text falls back to one neighbour). Both stop at
+`maxChars` per hit (default 4000), nearest text first, and drop what consecutive chunks repeat (a shared
+heading path, a chunker's overlap).
+
+On the multi-page uv set (29 queries, HYBRID), `answer@5` goes from 0.486 to:
+
+| context | text returned (`chars@5`) | `answer@5` | difference, paired bootstrap 95% CI | queries better / worse |
+|---|---|---|---|---|
+| none | 3,681 | 0.486 | | |
+| `section()` | 7,696 | 0.672 | +0.187 [+0.092, +0.299] | 12 / 0 |
+| `neighbours(1)` | 9,177 | 0.704 | +0.218 [+0.115, +0.339] | 13 / 0 |
+| `neighbours(2)` | 14,436 | 0.759 | +0.273 [+0.164, +0.397] | 16 / 0 |
+
+Recall and nDCG are unchanged by construction (context is added after ranking). At equal text the two modes are
+about even (`neighbours(1)` capped at 2,000 characters returns 7,917 characters for 0.684, against
+`section()`'s 7,696 for 0.672), so choose by how much text the reader can take. It costs about 4 ms per query here.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),

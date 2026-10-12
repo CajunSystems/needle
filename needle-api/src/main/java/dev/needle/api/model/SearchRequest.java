@@ -14,9 +14,10 @@ import java.util.Objects;
  *                        needed to find {@code topK} distinct documents (default false: chunk-level hits)
  * @param rewrite         whether to apply the configured query rewriter (default true); false skips it for
  *                        this request, as {@code rerank} does for the reranker
+ * @param context         text each hit carries beyond its chunk (default {@link HitContext#NONE})
  */
 public record SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
-                            boolean rerank, boolean groupByDocument, boolean rewrite) {
+                            boolean rerank, boolean groupByDocument, boolean rewrite, HitContext context) {
 
     public SearchRequest {
         Objects.requireNonNull(query, "query");
@@ -25,6 +26,13 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
             throw new IllegalArgumentException("topK must be >= 1");
         }
         filters = filters == null ? Map.of() : Map.copyOf(filters);
+        context = context == null ? HitContext.NONE : context;
+    }
+
+    /** Request without extra context per hit. */
+    public SearchRequest(String query, int topK, SearchMode mode, Map<String, String> filters,
+                         boolean rerank, boolean groupByDocument, boolean rewrite) {
+        this(query, topK, mode, filters, rerank, groupByDocument, rewrite, HitContext.NONE);
     }
 
     /** Chunk-level request with the configured rewriter and reranker applied. */
@@ -43,26 +51,30 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
     }
 
     public SearchRequest withTopK(int k) {
-        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite);
+        return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite, context);
     }
 
     public SearchRequest withMode(SearchMode m) {
-        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument, rewrite);
+        return new SearchRequest(query, topK, m, filters, rerank, groupByDocument, rewrite, context);
     }
 
     public SearchRequest withFilters(Map<String, String> f) {
-        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument, rewrite);
+        return new SearchRequest(query, topK, mode, f, rerank, groupByDocument, rewrite, context);
     }
 
     public SearchRequest withRerank(boolean r) {
-        return new SearchRequest(query, topK, mode, filters, r, groupByDocument, rewrite);
+        return new SearchRequest(query, topK, mode, filters, r, groupByDocument, rewrite, context);
     }
 
     public SearchRequest withGroupByDocument(boolean g) {
-        return new SearchRequest(query, topK, mode, filters, rerank, g, rewrite);
+        return new SearchRequest(query, topK, mode, filters, rerank, g, rewrite, context);
     }
 
     public SearchRequest withRewrite(boolean w) {
-        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, w);
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, w, context);
+    }
+
+    public SearchRequest withContext(HitContext c) {
+        return new SearchRequest(query, topK, mode, filters, rerank, groupByDocument, rewrite, c);
     }
 }

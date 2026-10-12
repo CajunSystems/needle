@@ -1,6 +1,7 @@
 package dev.needle.cli;
 
 import dev.needle.api.model.Hit;
+import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
@@ -45,6 +46,9 @@ final class QueryCommand implements Callable<Integer> {
     @Mixin
     RewriterOptions rewriter;
 
+    @Mixin
+    ContextOptions context;
+
     @Override
     public Integer call() {
         try {
@@ -66,6 +70,7 @@ final class QueryCommand implements Callable<Integer> {
         }
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        HitContext hitContext = context.build();
         Embedder embedder = options.build();
         QueryRewriter built = rewriter.build();
         List<QueryRewriter.Rewrite> rewrites = new ArrayList<>(1);
@@ -77,12 +82,12 @@ final class QueryCommand implements Callable<Integer> {
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
                 .queryRewriter(recording).readOnly(true).build()) {
             SearchResult result =
-                    needle.search(new SearchRequest(query, topK, mode, filters));
+                    needle.search(new SearchRequest(query, topK, mode, filters).withContext(hitContext));
             int i = 1;
             for (Hit hit : result.hits()) {
                 System.out.printf("%d. %s  (score %.4f%s)%n", i++, hit.chunk().metadata().getOrDefault("path",
                         hit.chunk().docId()), hit.score(), explain ? ", ranks " + hit.stageRanks() : "");
-                System.out.println("   " + snippet(hit.chunk().text()));
+                System.out.println("   " + (context.enabled() ? hit.text().replace("\n", "\n   ") : snippet(hit.chunk().text())));
             }
             if (result.hits().isEmpty()) {
                 System.out.println("No results.");
