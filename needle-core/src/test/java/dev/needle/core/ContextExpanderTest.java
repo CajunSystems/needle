@@ -46,7 +46,9 @@ class ContextExpanderTest {
         for (int i = 0; i < 5; i++) {
             doc.add(plain(i, "chunk" + i));              // 6 characters each
         }
-        assertEquals("chunk1\n\nchunk2\n\nchunk3", expand(doc, 2, HitContext.neighbours(2).withMaxChars(18)));
+        // Each piece costs 6 characters plus a 2-character separator, and the bound is on the result.
+        assertEquals("chunk1\n\nchunk2\n\nchunk3", expand(doc, 2, HitContext.neighbours(2).withMaxChars(22)));
+        assertEquals("chunk1\n\nchunk2", expand(doc, 2, HitContext.neighbours(2).withMaxChars(21)));
         assertEquals("chunk2", expand(doc, 2, HitContext.neighbours(2).withMaxChars(1)));
     }
 
@@ -61,6 +63,14 @@ class ContextExpanderTest {
     void plainTextFallsBackToNeighboursInSectionMode() {
         List<Chunk> doc = List.of(plain(0, "zero"), plain(1, "one"), plain(2, "two"));
         assertEquals("zero\n\none\n\ntwo", expand(doc, 1, HitContext.section()));
+    }
+
+    @Test
+    void aChunkReindexedSinceRankingGetsNoContext() {
+        List<Chunk> now = List.of(plain(0, "zero"), plain(1, "edited one"), plain(2, "two"));
+        Chunk ranked = plain(1, "one");                   // same id, the text it had when it was ranked
+        List<Hit> out = new ContextExpander(id -> now).expand(List.of(new Hit(ranked, 1, Map.of())), HitContext.neighbours(1));
+        assertEquals("one", out.get(0).text());
     }
 
     @Test

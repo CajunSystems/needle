@@ -2,7 +2,7 @@
 
 Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven multi-module): BM25 and dense
 vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
-rewriting. **M1** (useful core) and **M2** (quality: rerankers, in-process ONNX
+rewriting and per-hit context. **M1** (useful core) and **M2** (quality: rerankers, in-process ONNX
 embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) are done; **M3** (graph)
 is in progress. `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from"
 sections, why each step was built the way it was. Read those before changing a step's behaviour.
@@ -21,13 +21,13 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 
 ## Architecture (where things live)
 
-- `needle-api`: the model (`Document`, `Chunk`, `Hit`, `SearchRequest`, `Trace`) and the SPIs
+- `needle-api`: the model (`Document`, `Chunk`, `Hit`, `SearchRequest`, `HitContext`, `Trace`) and the SPIs
   (`Embedder`, `Reranker`, `QueryRewriter`, `Chunker`, `Fuser`, `DocumentSource`). Keep public
   signatures working: add record components with the old constructors kept, add SPI methods as defaults.
-- `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, rerank),
-  `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
+- `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, rerank,
+  context), `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
   fingerprint), chunkers (`RecursiveChunker`, `MarkdownChunker`, `FormatAwareChunker`), RRF,
-  `CachingQueryRewriter`.
+  `ContextExpander`, `CachingQueryRewriter`.
 - `needle-ingest`: `FileSystemSource`, `HtmlToMarkdown`, the `FileParser` hook.
 - `needle-embed`: OpenAI-compatible embedder, `HashingEmbedder` (offline, lexical only), HTTP reranker,
   `CachingEmbedder`. Plain `java.net.http` + Jackson.
@@ -35,7 +35,7 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
   models are pinned by revision and SHA-256. The only native dependency.
 - `needle-tika`: PDF/Office/OpenDocument/RTF/EPUB parsing through Tika, converted to Markdown.
 - `needle-anthropic`: `AnthropicQueryRewriter` on the official Anthropic Java SDK (Haiku 5.5 by default).
-- `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`), `Evaluator`, `EvalQuery`.
+- `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
 - `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
@@ -59,8 +59,10 @@ Optional capabilities with heavy or networked dependencies live in their own mod
   interrupt, too many stuck parses, or a class-loading or JVM error stops the run instead of being
   reported as one unreadable file (out-of-memory and stack overflow are reported per file, with the cause).
 - **The default path needs no key and no network.** Remote embedders, rerankers and the query rewriter
-  are opt-in. Default to the fast path; slow stages (rewriting) are per-request options.
-- **The reranker always scores against the original query,** whatever the rewriter added.
+  are opt-in. Default to the fast path; slow or text-heavy stages (rewriting, context) are per-request
+  options.
+- **Ranking stages and reading stages are separate.** Context is added after ranking and reranking, so it
+  cannot change recall or nDCG; the reranker always scores against the original query.
 - **Resources are released:** index locks (a failed open must release `write.lock`), ONNX sessions,
   HTTP clients, Tika's worker threads.
 
@@ -71,6 +73,7 @@ Optional capabilities with heavy or networked dependencies live in their own mod
   written **before** the runs they measure, and their caveats (self-labelled, small) are stated.
 - A quality claim in the docs states its set, the paired-bootstrap 95% CI of the difference, how many
   queries got better and worse, and the caveats. Absolute baselines carry no CI; differences do.
+- Read `answer@k` together with `chars@k`: more text finds more answers trivially.
 - A change that cannot be measured on an existing set either adds one (labelled first) or says plainly
   that it is not measured.
 

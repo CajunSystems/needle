@@ -6,8 +6,9 @@ package dev.needle.api.model;
  *
  * @param mode       {@link Mode#NONE}, {@link Mode#NEIGHBOURS} or {@link Mode#SECTION}
  * @param neighbours chunks to add on each side, for {@link Mode#NEIGHBOURS}
- * @param maxChars   upper bound on a hit's context, the chunk itself included; text is added outward from
- *                   the chunk, nearest first, until the next piece would exceed it
+ * @param maxChars   upper bound on the length of a hit's context as returned; text is added outward from the
+ *                   chunk, nearest first, until the next piece would exceed it. The chunk itself is always
+ *                   kept, so a chunk longer than this comes back alone.
  */
 public record HitContext(Mode mode, int neighbours, int maxChars) {
 

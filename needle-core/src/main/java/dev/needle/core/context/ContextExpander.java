@@ -44,27 +44,34 @@ public final class ContextExpander {
     static String contextOf(Chunk hit, List<Chunk> doc, HitContext context) {
         int at = indexOf(doc, hit);
         if (at < 0) {
-            return hit.text();                                // index changed under us: the chunk alone
+            // The document was re-indexed between ranking and now (ids are positional): the chunk alone.
+            return hit.text();
         }
         String section = hit.metadata().get(MarkdownChunker.SECTION);
         boolean bySection = context.mode() == HitContext.Mode.SECTION && section != null;
         int reach = bySection ? Integer.MAX_VALUE : Math.max(1, context.neighbours());
 
-        int lo = at, hi = at, used = hit.text().length();
+        // Grow outward, nearest first, alternating before and after. The budget is checked against the
+        // joined text itself, so separators and removed repetition are counted exactly.
+        int lo = at, hi = at;
+        String text = hit.text();
         boolean grew = true;
         while (grew) {
             grew = false;
-            // Nearest first, alternating: before, then after.
-            if (at - lo < reach && lo - 1 >= 0 && fits(doc.get(lo - 1), section, bySection)
-                    && used + doc.get(lo - 1).text().length() <= context.maxChars()) {
-                lo--; used += doc.get(lo).text().length(); grew = true;
+            if (at - lo < reach && lo - 1 >= 0 && fits(doc.get(lo - 1), section, bySection)) {
+                String wider = join(doc.subList(lo - 1, hi + 1));
+                if (wider.length() <= context.maxChars()) {
+                    lo--; text = wider; grew = true;
+                }
             }
-            if (hi - at < reach && hi + 1 < doc.size() && fits(doc.get(hi + 1), section, bySection)
-                    && used + doc.get(hi + 1).text().length() <= context.maxChars()) {
-                hi++; used += doc.get(hi).text().length(); grew = true;
+            if (hi - at < reach && hi + 1 < doc.size() && fits(doc.get(hi + 1), section, bySection)) {
+                String wider = join(doc.subList(lo, hi + 2));
+                if (wider.length() <= context.maxChars()) {
+                    hi++; text = wider; grew = true;
+                }
             }
         }
-        return join(doc.subList(lo, hi + 1));
+        return text;
     }
 
     /** In section mode, a chunk belongs if it has the hit's heading path or sits under it. */
@@ -76,9 +83,10 @@ public final class ContextExpander {
         return s != null && (s.equals(section) || s.startsWith(section + MarkdownChunker.PATH_SEPARATOR));
     }
 
+    /** Matches text as well as id: ids are positional, so after a re-index an id can name other text. */
     private static int indexOf(List<Chunk> doc, Chunk hit) {
         for (int i = 0; i < doc.size(); i++) {
-            if (doc.get(i).id().equals(hit.id())) {
+            if (doc.get(i).id().equals(hit.id()) && doc.get(i).text().equals(hit.text())) {
                 return i;
             }
         }
