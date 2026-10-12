@@ -33,8 +33,9 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance,
         Objects.requireNonNull(query, "query");
         relevance = Map.copyOf(relevance);
         answers = answers == null ? List.of() : List.copyOf(answers);
-        if (answers.stream().anyMatch(a -> a.isBlank())) {
-            throw new IllegalArgumentException("query '" + id + "' has a blank answer");
+        if (answers.stream().anyMatch(a -> Metrics.normalize(a).isEmpty())) {
+            // "__" or "**" is not blank but matches everything once normalised.
+            throw new IllegalArgumentException("query '" + id + "' has an answer that is empty once normalised");
         }
         if (relevance.values().stream().noneMatch(g -> g > 0)) {
             throw new IllegalArgumentException("query '" + id + "' has no relevant documents");

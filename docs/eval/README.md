@@ -58,3 +58,8 @@ Baseline (`needle eval docs/eval/uv-docs-0.8.0-multipage.jsonl -i /tmp/uv-idx-au
 HYBRID: recall@5 0.845, recall@10 0.917, nDCG@10 0.788, answer@5 0.486, answer@10 0.486; all essential
 pages in the top 5 for 24 of 29 queries. Pages are mostly found; the returned passages mostly do not
 contain the answer.
+
+`answer@k` cannot reach 1.0 while a search returns one chunk per page: some answers sit in different
+sections of one page. With the default (`auto`) chunker, the best achievable score, choosing the best chunk
+of every relevant page, is **0.871**; 11 queries are capped below 1 (m10 and m14 at 0.50). Read HYBRID's
+0.486 against that ceiling, not against 1.0. Returning more context per hit (M3) raises the ceiling itself.

@@ -299,9 +299,10 @@ then compare modes on your own data:
 ```
 
 `answers` is optional: short phrases from the passages that answer the query. When present, `answer@k`
-reports the share of them found in the text the top k results return (ignoring case, whitespace and
-Markdown markers), which shows whether results carry the answer rather than only pointing at the right
-document. It is averaged over the queries that have answers.
+reports the share of them found within a single one of the top k results (ignoring case, whitespace,
+Markdown markers and link targets), which shows whether results carry the answer rather than only pointing
+at the right document. It is averaged over the queries that have answers. Results are one chunk per
+document, so the reachable maximum is usually below 1.0 (see `docs/eval/README.md`).
 
 ```bash
 needle eval queries.jsonl --show-misses --json report.json   # use the same embedder flags as `index`

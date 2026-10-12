@@ -13,7 +13,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Runs labelled queries through any search function and reports recall, nDCG, MRR and latency.
+ * Runs labelled queries through any search function and reports recall, nDCG, MRR and latency, plus
+ * {@code answer@k} (the share of a query's answer phrases found in the returned text) for queries that list
+ * answers; see {@link Metrics#answerCoverage}.
  * Judgments are per document, so chunk hits are collapsed to their document (first, i.e. best,
  * occurrence wins) before scoring. Each query is one document-level top-k search ({@code k} = the
  * largest cut-off), so the measured latency includes any deeper retrieval the searcher needed to find
@@ -87,9 +89,12 @@ public final class Evaluator {
         }
 
         // answer@k exists only for queries with answers, so each metric is averaged over the queries that have it.
+        // Fixed key order (recall, ndcg, mrr, hit, answer), whichever query happens to come first.
         Map<String, Double> means = new LinkedHashMap<>();
-        for (EvalReport.QueryResult r : results) {
-            r.metrics().keySet().forEach(key -> means.putIfAbsent(key, 0.0));
+        boolean anyAnswers = queries.stream().anyMatch(q -> !q.answers().isEmpty());
+        for (String family : anyAnswers ? List.of("recall", "ndcg", "mrr", "hit", "answer")
+                : List.of("recall", "ndcg", "mrr", "hit")) {
+            ks.forEach(k -> means.put(family + "@" + k, 0.0));
         }
         means.replaceAll((key, zero) -> results.stream().filter(r -> r.metrics().containsKey(key))
                 .mapToDouble(r -> r.metrics().get(key)).average().orElse(0));
@@ -103,7 +108,10 @@ public final class Evaluator {
                 .withGroupByDocument(true);
     }
 
-    /** The first (best) hit of each document, up to {@code limit} documents. */
+    /**
+     * The first (best) hit of each document, up to {@code limit} documents. Requests ask for grouping, but
+     * a {@link Searcher} can be any function, so the collapse is done here regardless.
+     */
     private static List<Hit> bestPerDocument(SearchResult result, int limit) {
         Set<String> docs = new LinkedHashSet<>();
         List<Hit> best = new ArrayList<>();
@@ -133,8 +141,9 @@ public final class Evaluator {
             m.put("hit@" + k, Metrics.hit(ranked, q, k));
         }
         if (!q.answers().isEmpty()) {
+            int[] firstRanks = Metrics.firstRanks(texts, q.answers());   // normalised once, for every k
             for (int k : ks) {
-                m.put("answer@" + k, Metrics.answerCoverage(texts, q.answers(), k));
+                m.put("answer@" + k, Metrics.answerCoverage(firstRanks, k));
             }
         }
         return m;

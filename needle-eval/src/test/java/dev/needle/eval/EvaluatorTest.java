@@ -142,6 +142,12 @@ class EvaluatorTest {
         assertEquals(0.5, report.metrics().get("answer@1"), 1e-12, "averaged over q1 only");
         assertEquals(1.0, report.metrics().get("answer@2"), 1e-12);
         assertTrue(report.queries().get(0).metrics().containsKey("answer@1"));
+        assertEquals(List.of("recall@1", "recall@2", "ndcg@1", "ndcg@2", "mrr@1", "mrr@2", "hit@1", "hit@2",
+                "answer@1", "answer@2"), List.copyOf(report.metrics().keySet()));
+        // The same order when the first query has no answers.
+        EvalReport reversed = new Evaluator(List.of(1, 2)).run("t", searcher, List.of(queries.get(1), queries.get(0)),
+                SearchMode.HYBRID);
+        assertEquals(List.copyOf(report.metrics().keySet()), List.copyOf(reversed.metrics().keySet()));
         assertFalse(report.queries().get(1).metrics().containsKey("answer@1"));
     }
 
@@ -152,7 +158,8 @@ class EvaluatorTest {
                         + "\"type\": \"multi-page\", \"why\": \"notes for reviewers\"}\n");
         EvalQuery q = EvalQuery.loadJsonl(f).get(0);
         assertEquals(List.of("uv sync"), q.answers());
-        for (String bad : new String[] {"\"answers\": \"uv sync\"", "\"answers\": [1]", "\"answers\": [\" \"]"}) {
+        for (String bad : new String[] {"\"answers\": \"uv sync\"", "\"answers\": [1]", "\"answers\": [\" \"]",
+                "\"answers\": [\"__\"]", "\"answers\": [\"**\"]"}) {
             Path g = Files.writeString(dir.resolve("bad.jsonl"),
                     "{\"query\": \"x\", \"relevant\": [\"a\"], " + bad + "}\n");
             assertThrows(IllegalArgumentException.class, () -> EvalQuery.loadJsonl(g), bad);

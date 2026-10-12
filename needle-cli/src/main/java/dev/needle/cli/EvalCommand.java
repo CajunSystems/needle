@@ -28,7 +28,8 @@ import picocli.CommandLine.Parameters;
 final class EvalCommand implements Callable<Integer> {
 
     @Parameters(index = "0", description = "JSON Lines file: {\"id\":\"q1\",\"query\":\"...\",\"relevant\":[\"doc/path.md\"]} "
-            + "or \"relevant\":{\"doc.md\":2,\"other.md\":1} for graded judgments. Document ids are the paths shown by `needle query`.")
+            + "or \"relevant\":{\"doc.md\":2,\"other.md\":1} for graded judgments. Document ids are the paths shown by `needle query`. "
+            + "Optional \"answers\":[\"phrase\", ...] adds answer@k: the share of those phrases found in the returned text.")
     Path queriesFile;
 
     @Option(names = "--modes", split = ",", description = "Modes to compare. Default: LEXICAL, plus SEMANTIC and HYBRID "
