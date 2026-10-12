@@ -415,6 +415,40 @@ Caveats: small sets, labelled by the author with an LLM's help; Claude knows uv,
 from the passages alone; one corpus. Seconds per query and an API call per round make this an opt-in for
 research-style questions, not the default path.
 
+### Auto: deep only when the fast result looks unsure
+
+`--auto` (`DeepSearch.searchAuto`) runs the fast search and escalates to a deep search only when the
+keyword and the vector search, each on its own, disagree on the top document: two extra one-document
+searches, a few milliseconds. It needs HYBRID.
+
+```bash
+needle query "pin the python version" --embedder onnx --auto --explain   # trace starts auto:fast or auto:deep
+needle eval queries.jsonl --embedder onnx --modes HYBRID --deep --auto   # HYBRID+deep and HYBRID+auto side by side
+```
+
+The rule was picked on the single-page set: four signals (overlap of the two top fives, agreement on the
+top page, the fused score margin, how high both searches rank the fused top page) and 14 thresholds,
+choosing the one that kept most of deep search's nDCG@10 while escalating at most half the queries. The
+multi-page set was held out to measure it. HYBRID, Haiku 5.5, paired bootstrap 95% CIs. On the
+multi-page set, quality comes from a run of `--deep --auto` together, where escalated queries reuse the deep
+column's judgements, so auto and deep differ only in which queries went deep; calls and latency come from
+a separate `--auto` run, which scored nDCG@10 0.934 and `answer@10` 0.675 (judge variance between runs):
+
+| | single-page (35, rule chosen here) | multi-page (29, held out) |
+|---|---|---|
+| queries escalated | 12 (34%) | 21 (72%) |
+| nDCG@10, fast -> auto | 0.828 -> 0.921, +0.093 [+0.032, +0.165], 9 / 1 | 0.788 -> 0.907, +0.120 [+0.056, +0.194], 15 / 2 |
+| `answer@10`, fast -> auto | - | 0.486 -> 0.606, +0.121 [+0.029, +0.227], 7 / 1 |
+| auto against always-deep | nDCG@10 -0.039 [-0.084, +0.006], 2 / 10 (separate runs) | nDCG@10 -0.017 [-0.042, +0.002], `answer@10` -0.034 [-0.086, +0.000] |
+| API calls per query | 0.66 (deep: 1.7) | 1.45 (deep: 1.8) |
+| latency p50 / p95 | 9 ms / 5.2 s | 3.4 s / 5.9 s |
+
+Read it as a rule that spends the LLM where the query is hard: simple lookups mostly stay on the fast path,
+multi-page questions mostly go deep. Within the multi-page set it picks only a little better than chance
+(simulated on the deep-search run above: escalating a random 21 of the 29 gives nDCG@10 0.881, the rule
+0.903),
+so its value is in the rate, not in finding the few hard queries among hard ones.
+
 ## Measuring quality
 
 Label some queries with the documents that should answer them (document id = the path `needle query` prints),

@@ -2,6 +2,7 @@ package dev.needle.cli;
 
 import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchResult;
 import dev.needle.api.spi.AgentPolicy;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
@@ -102,6 +103,9 @@ final class EvalCommand implements Callable<Integer> {
 
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        if (agent.auto && modes != null && !modes.contains(SearchMode.HYBRID)) {
+            throw autoNeedsHybrid();
+        }
         agent.validate();
         context.build(); // validate flags before loading anything
         Embedder embedder = options.build();
@@ -143,6 +147,9 @@ final class EvalCommand implements Callable<Integer> {
                                 : "this index was built without vectors") + ". Use --modes LEXICAL, or re-index with an embedder.");
             }
 
+            if (agent.auto && !toRun.contains(SearchMode.HYBRID)) {
+                throw autoNeedsHybrid();   // the default modes on an index without vectors
+            }
             List<String> notes = new ArrayList<>();
             long withAnswers = queries.stream().filter(q -> !q.answers().isEmpty()).count();
             if (withAnswers > 0) {
@@ -193,14 +200,36 @@ final class EvalCommand implements Callable<Integer> {
                                             r -> new CachingAgentPolicy(counting, 100_000)), agent.budget());
                                     Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
                                             .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
-                                    String deepLabel = label + (reranked ? "+rerank" : "") + "+deep";
-                                    int before = judgements[0];
-                                    reports.add(deepEvaluator.run(deepLabel, deepSearcher, queries, mode, reranked));
-                                    int calls = judgements[0] - before;
-                                    notes.add(calls > 0 || !withContext
-                                            ? String.format("%s: %.2f judgements/query (each one API call), latency "
-                                                    + "includes them", deepLabel, calls / (double) queries.size())
-                                            : deepLabel + ": the same judgements as without context (latency excludes them)");
+                                    for (boolean auto : depths(mode)) {
+                                        String deepLabel = label + (reranked ? "+rerank" : "") + (auto ? "+auto" : "+deep");
+                                        int[] escalated = {0};
+                                        Evaluator.Searcher depthSearcher = !auto ? deepSearcher : request -> {
+                                            SearchResult r = deep.searchAuto(request.withRewrite(rewrite)
+                                                    .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
+                                            if (r.trace().stages().get(0).name().equals("auto:deep")) {
+                                                escalated[0]++;
+                                            }
+                                            return r;
+                                        };
+                                        int before = judgements[0];
+                                        reports.add(deepEvaluator.run(deepLabel, depthSearcher, queries, mode, reranked));
+                                        int calls = judgements[0] - before;
+                                        String share = auto ? String.format("%d of %d queries escalated", escalated[0],
+                                                queries.size()) : "";
+                                        if (auto && agent.deep) {
+                                            // Escalated queries replay the +deep column's judgements: the two columns then
+                                            // differ only in which queries went deep, not in how the judge varied.
+                                            notes.add(deepLabel + ": " + share + ", judged as in the +deep column "
+                                                    + "(latency excludes the judgements)");
+                                        } else if (calls > 0 || !withContext) {
+                                            notes.add(String.format("%s: %.2f judgements/query (each one API call)%s, latency "
+                                                    + "includes them", deepLabel, calls / (double) queries.size(),
+                                                    share.isEmpty() ? "" : ", " + share));
+                                        } else {
+                                            notes.add(deepLabel + ": the same judgements as without context (latency "
+                                                    + "excludes them)" + (share.isEmpty() ? "" : ", " + share));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -216,6 +245,23 @@ final class EvalCommand implements Callable<Integer> {
             Files.writeString(jsonOut, EvalReport.toJson(reports));
         }
         return 0;
+    }
+
+    private static IllegalArgumentException autoNeedsHybrid() {
+        return new IllegalArgumentException("--auto needs HYBRID among the modes: it escalates when the keyword "
+                + "and vector searches disagree on the top result");
+    }
+
+    /** Which depth columns to add for {@code mode}: false for +deep, true for +auto (HYBRID only). */
+    private List<Boolean> depths(SearchMode mode) {
+        List<Boolean> d = new ArrayList<>(2);
+        if (agent.deep) {
+            d.add(false);
+        }
+        if (agent.auto && mode == SearchMode.HYBRID) {
+            d.add(true);
+        }
+        return d;
     }
 
     private void checkJudgments(List<EvalQuery> queries, Set<String> indexed) {

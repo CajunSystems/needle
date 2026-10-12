@@ -14,6 +14,11 @@ final class AgentOptions {
                     + "the query or the budget runs out. Needs ANTHROPIC_API_KEY; one API call per round, seconds per query")
     boolean deep;
 
+    @Option(names = "--auto",
+            description = "Search fast, and deep only when the keyword and vector searches disagree on the top result "
+                    + "(HYBRID only). Takes the --deep-* settings. In eval, adds MODE+auto columns")
+    boolean auto;
+
     @Option(names = "--deep-model",
             description = "Claude model for --deep (default: " + AnthropicAgentPolicy.DEFAULT_MODEL + "; "
                     + AnthropicAgentPolicy.OPUS + " judges better but is slower and costs more)")
@@ -33,19 +38,19 @@ final class AgentOptions {
     java.util.function.Function<String, String> env = System::getenv;
 
     boolean enabled() {
-        return deep;
+        return deep || auto;
     }
 
     /** Fails fast on settings that would otherwise be silently ignored. */
     void validate() {
-        if (!deep && (model != null || rounds != null || corpus != null)) {
-            throw new IllegalArgumentException("--deep-* options have no effect without --deep");
+        if (!enabled() && (model != null || rounds != null || corpus != null)) {
+            throw new IllegalArgumentException("--deep-* options have no effect without --deep or --auto");
         }
         if (rounds != null && rounds < 1) {
             throw new IllegalArgumentException("--deep-rounds must be >= 1");
         }
-        if (deep && !AnthropicQueryRewriter.hasEnvKey(env)) {
-            throw new IllegalArgumentException("--deep needs an API key: set ANTHROPIC_API_KEY");
+        if (enabled() && !AnthropicQueryRewriter.hasEnvKey(env)) {
+            throw new IllegalArgumentException((deep ? "--deep" : "--auto") + " needs an API key: set ANTHROPIC_API_KEY");
         }
     }
 
@@ -53,10 +58,10 @@ final class AgentOptions {
         return rounds == null ? DeepSearch.Budget.DEFAULT : DeepSearch.Budget.DEFAULT.withMaxRounds(rounds);
     }
 
-    /** The configured policy, or null without --deep. Call {@link #release()} when finished. */
+    /** The configured policy, or null without --deep or --auto. Call {@link #release()} when finished. */
     AgentPolicy build() {
         validate();
-        if (!deep) {
+        if (!enabled()) {
             return null;
         }
         AnthropicAgentPolicy.Builder b = AnthropicAgentPolicy.builder().corpus(corpus)

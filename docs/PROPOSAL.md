@@ -95,9 +95,32 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 ### Milestone status
 
 **M4 is delivered in steps, eval first:** (1) `deep` mode: an `AgentPolicy` judges each round's passages
-and asks for follow-up searches, under a budget - *done*; next: (2) `auto`, a cheap signal that escalates to
-`deep` only when the fast path looks unsure, measured as quality against the share of queries escalated;
-(3) an MCP server exposing search as a tool.
+and asks for follow-up searches, under a budget - *done*; (2) `auto`, escalating to `deep` only when the
+fast path looks unsure - *done*; next: (3) an MCP server exposing search as a tool.
+
+Notes from M4 (2):
+
+- **The signal: do the keyword and the vector search, each alone, rank the fused top document first?** If
+  both do, the fast result stands; otherwise the query goes deep. Two one-document searches, a few
+  milliseconds, no model. It needs HYBRID; other modes are refused.
+- **Chosen on one set, measured on the other.** Before looking at results, four signals were defined
+  (overlap of the two retrievers' top fives, agreement on the top page, the fused score margin, the worse
+  of the two retrievers' ranks for the fused top page) with 14 thresholds, and the rule fixed: on the
+  single-page set, the highest nDCG@10 with at most half the queries escalated. Simulated from the M4 (1)
+  per-query results, "worse rank > 1" won (34% escalated, 78% of deep's nDCG@10 gain; agreement on the top
+  page alone, 31% and 70%). The multi-page set was not used to choose.
+- **Held out (multi-page), real runs:** 21 of 29 queries escalated (72%); nDCG@10 0.788 -> 0.907 (+0.120
+  [+0.056, +0.194], 15 / 2), `answer@10` 0.486 -> 0.606 (+0.121 [+0.029, +0.227], 7 / 1); against
+  always-deep with the same judgements, nDCG@10 -0.017 [-0.042, +0.002] and `answer@10` -0.034 [-0.086,
+  +0.000]. A separate `--auto` run: 1.45 API calls and p50 3.4 s per query (deep: 1.8 and 3.4 s), nDCG@10
+  0.934. Single-page (chosen there, so optimistic): 12 of 35 escalated, nDCG@10 +0.093 [+0.032, +0.165]
+  (9 / 1), 0.66 calls per query, p50 9 ms.
+- **What it does and does not do:** it sets the escalation rate by difficulty (34% of single-page lookups,
+  72% of multi-page questions). Within the multi-page set it picks little better than chance: a random 21
+  of 29 gives nDCG@10 0.881 against the rule's 0.903, both simulated on the M4 (1) run's judgements. A signal that finds the hard
+  queries among hard ones would need more than retriever agreement.
+
+
 
 Notes from M4 (1):
 

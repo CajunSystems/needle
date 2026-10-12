@@ -2,6 +2,7 @@ package dev.needle.core.agent;
 
 import dev.needle.api.model.Hit;
 import dev.needle.api.model.HitContext;
+import dev.needle.api.model.SearchMode;
 import dev.needle.api.model.SearchRequest;
 import dev.needle.api.model.SearchResult;
 import dev.needle.api.model.Trace;
@@ -74,12 +75,20 @@ public final class DeepSearch {
     }
 
     public SearchResult search(SearchRequest request) {
+        return search(request, null);
+    }
+
+    /** Each search returns at least a round's worth of passages; context is added at the end. */
+    private SearchRequest base(SearchRequest request) {
+        return request.withContext(HitContext.NONE).withTopK(Math.max(request.topK(), budget.passagesPerRound()));
+    }
+
+    /** @param firstRound round 1's hits when already searched (by {@link #searchAuto}), else null */
+    private SearchResult search(SearchRequest request, List<Hit> firstRound) {
         long start = clock.getAsLong();
         long deadline = start + budget.timeLimit().toNanos();
         List<Trace.Stage> stages = new ArrayList<>();
-        // Each search returns at least a round's worth of passages; context is added at the end.
-        SearchRequest base = request.withContext(HitContext.NONE)
-                .withTopK(Math.max(request.topK(), budget.passagesPerRound()));
+        SearchRequest base = base(request);
 
         Map<String, List<Hit>> lists = new LinkedHashMap<>();
         Set<String> searched = new HashSet<>();
@@ -97,7 +106,7 @@ public final class DeepSearch {
                     continue;
                 }
                 SearchRequest r = round == 1 ? base : base.withQuery(q).withRewrite(false);
-                List<Hit> hits = needle.search(r).hits();
+                List<Hit> hits = round == 1 && firstRound != null ? firstRound : needle.search(r).hits();
                 String name = round == 1 ? "deep" : "deep:" + lists.size();
                 lists.put(name, hits);
                 roundLists.put(name, hits);
@@ -142,6 +151,52 @@ public final class DeepSearch {
             stages.add(new Trace.Stage("context", Duration.ofNanos(clock.getAsLong() - t), ranked.size()));
         }
         return new SearchResult(ranked, new Trace(stages));
+    }
+
+    /**
+     * The {@code auto} depth: the fast search, escalated to {@link #search} only when it looks unsure. It is
+     * sure when the keyword and the vector search, each on its own, rank the fused top document first: two
+     * extra one-document searches, a few milliseconds. Needs HYBRID, where there are two searches to agree.
+     */
+    public SearchResult searchAuto(SearchRequest request) {
+        if (request.mode() != SearchMode.HYBRID || !needle.semanticSearchAvailable()) {
+            throw new IllegalArgumentException("auto depth needs HYBRID search on an index with vectors: it "
+                    + "escalates when the keyword and vector searches disagree on the top result");
+        }
+        long t = clock.getAsLong();
+        // The fast search is run as a deep search's round 1 would run it, so on escalation its hits are round
+        // 1's and the query is rewritten and reranked once, not twice.
+        SearchResult fast = needle.search(base(request));
+        boolean sure = !fast.hits().isEmpty() && agreesOnTop(request, fast.hits().get(0).chunk().docId());
+        Trace.Stage decision = new Trace.Stage(sure ? "auto:fast" : "auto:deep", Duration.ofNanos(clock.getAsLong() - t),
+                fast.hits().size());
+        List<Trace.Stage> stages = new ArrayList<>();
+        stages.add(decision);
+        if (!sure) {
+            SearchResult deep = search(request, fast.hits());
+            stages.addAll(deep.trace().stages());
+            return new SearchResult(deep.hits(), new Trace(stages));
+        }
+        stages.addAll(fast.trace().stages());
+        List<Hit> hits = fast.hits().subList(0, Math.min(request.topK(), fast.hits().size()));
+        if (request.context().mode() != HitContext.Mode.NONE) {
+            long tc = clock.getAsLong();
+            hits = new ContextExpander(needle::documentChunks).expand(hits, request.context());
+            stages.add(new Trace.Stage("context", Duration.ofNanos(clock.getAsLong() - tc), hits.size()));
+        }
+        return new SearchResult(hits, new Trace(stages));
+    }
+
+    private boolean agreesOnTop(SearchRequest request, String topDocument) {
+        SearchRequest one = request.withTopK(1).withGroupByDocument(true).withRewrite(false).withRerank(false)
+                .withFollowLinks(false).withContext(HitContext.NONE);
+        for (SearchMode mode : List.of(SearchMode.LEXICAL, SearchMode.SEMANTIC)) {
+            List<Hit> top = needle.search(one.withMode(mode)).hits();
+            if (top.isEmpty() || !top.get(0).chunk().docId().equals(topDocument)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Kept passages first, in the policy's order, then the fused rest; one per document when grouping. */

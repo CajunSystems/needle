@@ -80,6 +80,10 @@ final class QueryCommand implements Callable<Integer> {
         }
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        if (agent.deep && agent.auto) {
+            throw new IllegalArgumentException("--deep and --auto are alternatives: --deep always searches deep, "
+                    + "--auto only when the fast result looks unsure");
+        }
         agent.validate();
         HitContext hitContext = context.build();
         Embedder embedder = options.build();
@@ -104,8 +108,9 @@ final class QueryCommand implements Callable<Integer> {
                 .queryRewriter(recording).readOnly(true).build()) {
             SearchRequest request = new SearchRequest(query, topK, mode, filters).withContext(hitContext)
                     .withFollowLinks(links);
-            SearchResult result = recordingPolicy == null ? needle.search(request)
-                    : new DeepSearch(needle, recordingPolicy, agent.budget()).search(request);
+            DeepSearch deep = recordingPolicy == null ? null : new DeepSearch(needle, recordingPolicy, agent.budget());
+            SearchResult result = deep == null ? needle.search(request)
+                    : agent.auto ? deep.searchAuto(request) : deep.search(request);
             int i = 1;
             for (Hit hit : result.hits()) {
                 System.out.printf("%d. %s  (score %.4f%s)%n", i++, hit.chunk().metadata().getOrDefault("path",
