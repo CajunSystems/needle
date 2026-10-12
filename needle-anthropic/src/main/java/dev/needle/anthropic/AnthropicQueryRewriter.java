@@ -1,26 +1,14 @@
 package dev.needle.anthropic;
 
 import com.anthropic.client.AnthropicClient;
-import com.anthropic.client.okhttp.AnthropicOkHttpClient;
-import com.anthropic.core.JsonValue;
-import com.anthropic.errors.AnthropicInvalidDataException;
-import com.anthropic.errors.AnthropicIoException;
-import com.anthropic.errors.AnthropicServiceException;
-import com.anthropic.errors.NoCredentialsException;
-import com.anthropic.errors.PermissionDeniedException;
-import com.anthropic.errors.RateLimitException;
-import com.anthropic.errors.UnauthorizedException;
 import com.anthropic.models.beta.messages.BetaOutputConfig;
-import com.anthropic.models.beta.messages.BetaStopReason;
 import com.anthropic.models.beta.messages.MessageCreateParams;
-import com.anthropic.models.beta.messages.StructuredMessage;
 import com.anthropic.models.beta.messages.StructuredMessageCreateParams;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import dev.needle.api.spi.QueryRewriter;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * Rewrites queries with Claude: a few alternative phrasings (the words the documents are likely to use,
@@ -40,11 +28,6 @@ public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseabl
     public static final String DEFAULT_MODEL = "claude-haiku-5-5";
     public static final String OPUS = "claude-opus-5-5";
 
-    /** Models that accept the server-side {@code fallbacks: "default"} parameter. */
-    private static final Set<String> FALLBACK_MODELS =
-            Set.of("claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5");
-    private static final String FALLBACK_BETA = "server-side-fallback-2026-07-01";
-
     private final AnthropicClient client;
     private final String model;
     private final int maxQueries;
@@ -62,15 +45,7 @@ public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseabl
             String hypotheticalAnswer) {}
 
     private AnthropicQueryRewriter(Builder b) {
-        AnthropicOkHttpClient.Builder client = AnthropicOkHttpClient.builder().fromEnv()
-                .timeout(b.timeout).maxRetries(b.maxRetries);
-        if (b.apiKey != null) {
-            client.apiKey(b.apiKey);
-        }
-        if (b.baseUrl != null) {
-            client.baseUrl(b.baseUrl);
-        }
-        this.client = client.build();
+        this.client = Calls.client(b.apiKey, b.baseUrl, b.timeout, b.maxRetries);
         this.keyConfigured = b.apiKey != null || hasEnvKey(System::getenv);
         this.model = b.model;
         this.maxQueries = b.maxQueries;
@@ -125,50 +100,14 @@ public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseabl
                 .model(model)
                 .maxTokens(16_000L)
                 .system(withAnswer ? systemWithAnswer : systemWithoutAnswer);
-        if (FALLBACK_MODELS.contains(model)) {
-            // If a safety classifier declines the request, the API re-runs it on a suitable model instead.
-            params.addBeta(FALLBACK_BETA).putAdditionalBodyProperty("fallbacks", JsonValue.from("default"));
-        }
+        Calls.allowFallbacks(params, model);
         StructuredMessageCreateParams<Output> structured = params
                 .outputConfig(Output.class, effort)
-                .addUserMessage("<query>" + escape(query) + "</query>")
+                .addUserMessage("<query>" + Calls.escape(query) + "</query>")
                 .build();
 
-        StructuredMessage<Output> response;
-        try {
-            response = client.beta().messages().create(structured);
-        } catch (NoCredentialsException e) {
-            throw new RewriteException("no Anthropic API key: set ANTHROPIC_API_KEY", e);
-        } catch (UnauthorizedException | PermissionDeniedException e) {
-            throw new RewriteException(keyConfigured
-                    ? "the Anthropic API rejected the API key (HTTP " + e.statusCode() + ")"
-                    : "no Anthropic API key: set ANTHROPIC_API_KEY (HTTP " + e.statusCode() + ")", e);
-        } catch (RateLimitException e) {
-            throw new RewriteException("rate limited by the Anthropic API, even after retries", e);
-        } catch (AnthropicServiceException e) {
-            throw new RewriteException("query rewriting failed: HTTP " + e.statusCode() + ": " + e.getMessage(), e);
-        } catch (AnthropicIoException e) {
-            throw new RewriteException("could not reach the Anthropic API: " + e.getMessage(), e);
-        } catch (AnthropicInvalidDataException e) {
-            throw unexpected(e);
-        }
-
-        BetaStopReason stop = response.stopReason().orElse(null);
-        if (!BetaStopReason.END_TURN.equals(stop)) {
-            return Rewrite.NONE; // refused or cut off: search with the original query rather than fail the search
-        }
-        Output output;
-        try {
-            output = response.content().stream()
-                    .flatMap(block -> block.text().stream())
-                    .map(text -> text.text())
-                    .filter(Objects::nonNull)
-                    .findFirst()
-                    .orElse(null);
-        } catch (AnthropicInvalidDataException e) {
-            // Structured output makes this near impossible from the API itself; a proxy can still do it.
-            throw unexpected(e);
-        }
+        // A refused or cut-off response (null) searches the original query rather than failing the search.
+        Output output = Calls.create(client, structured, keyConfigured, "query rewriting", RewriteException::new);
         if (output == null) {
             return Rewrite.NONE;
         }
@@ -176,14 +115,6 @@ public final class AnthropicQueryRewriter implements QueryRewriter, AutoCloseabl
         List<String> queries = new Rewrite(output.queries(), null).queries();
         return new Rewrite(queries.size() > maxQueries ? queries.subList(0, maxQueries) : queries,
                 withAnswer ? output.hypotheticalAnswer() : null);
-    }
-
-    private static RewriteException unexpected(AnthropicInvalidDataException e) {
-        return new RewriteException("unexpected response from the Anthropic API: " + e.getMessage(), e);
-    }
-
-    private static String escape(String text) {
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     @Override

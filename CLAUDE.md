@@ -2,10 +2,11 @@
 
 Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven multi-module): BM25 and dense
 vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
-rewriting and per-hit context. **M1** (useful core), **M2** (quality: rerankers, in-process ONNX embedder,
-eval harness, structure-aware chunking, Tika parsing, query rewriting) and **M3** (graph: per-hit context,
-link-following) are done. `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from"
-sections, why each step was built the way it was. Read those before changing a step's behaviour.
+rewriting, per-hit context and a deep (agentic) search. **M1** (useful core), **M2** (quality: rerankers,
+in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) and **M3**
+(graph: per-hit context, link-following) are done; **M4** (agent) is in progress, with `deep` search done.
+`docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from" sections, why each step
+was built the way it was. Read those before changing a step's behaviour.
 
 ## Build & test
 
@@ -22,21 +23,23 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 ## Architecture (where things live)
 
 - `needle-api`: the model (`Document`, `Chunk`, `Hit`, `SearchRequest`, `HitContext`, `Trace`) and the SPIs
-  (`Embedder`, `Reranker`, `QueryRewriter`, `Chunker`, `Fuser`, `DocumentSource`). Keep public
+  (`Embedder`, `Reranker`, `QueryRewriter`, `AgentPolicy`, `Chunker`, `Fuser`, `DocumentSource`). Keep public
   signatures working: add record components with the old constructors kept, add SPI methods as defaults.
 - `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, follow
   links, rerank, context), `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
   fingerprint), chunkers (`RecursiveChunker`, `MarkdownChunker`, `FormatAwareChunker`), RRF,
-  `ContextExpander`, `MarkdownLinks` and `LinkFollower` (links between documents), `CachingQueryRewriter`.
+  `ContextExpander`, `MarkdownLinks` and `LinkFollower` (links between documents), `CachingQueryRewriter`,
+  `agent.DeepSearch` (search, judge, search again, around ordinary searches).
 - `needle-ingest`: `FileSystemSource`, `HtmlToMarkdown`, the `FileParser` hook.
 - `needle-embed`: OpenAI-compatible embedder, `HashingEmbedder` (offline, lexical only), HTTP reranker,
   `CachingEmbedder`. Plain `java.net.http` + Jackson.
 - `needle-onnx`: in-process embedder and cross-encoder with ONNX Runtime and a WordPiece tokenizer;
   models are pinned by revision and SHA-256. The only native dependency.
 - `needle-tika`: PDF/Office/OpenDocument/RTF/EPUB parsing through Tika, converted to Markdown.
-- `needle-anthropic`: `AnthropicQueryRewriter` on the official Anthropic Java SDK (Haiku 5.5 by default).
+- `needle-anthropic`: `AnthropicQueryRewriter` and `AnthropicAgentPolicy` on the official Anthropic Java
+  SDK (Haiku 5.5 by default), sharing client setup and error mapping in `Calls`.
 - `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
-- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`.
+- `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` on `query` and `eval`.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
 `anthropic`), so `needle-core` stays small.
@@ -54,8 +57,9 @@ Optional capabilities with heavy or networked dependencies live in their own mod
 - **Failures are explicit.** In the CLI a bad flag, a mismatched index or an API error is a one-line
   message and exit 2, never a stack trace. A flag that has no effect in the given combination is refused,
   not ignored. Nothing silently degrades into a result that looks clean; the documented exceptions are
-  HYBRID falling back to LEXICAL on an index without vectors, and a refused or cut-off query rewrite
-  searching the original query.
+  HYBRID falling back to LEXICAL on an index without vectors, a refused or cut-off query rewrite
+  searching the original query, and a refused or cut-off deep-search judgement ending the search with
+  what it found (named in the trace).
 - **Files are untrusted input.** Parsing excludes OCR and external-process parsers, does not parse
   embedded documents, and turns oversized, slow or pathological files into skips with a reason. An
   interrupt, too many stuck parses, or a class-loading or JVM error stops the run instead of being

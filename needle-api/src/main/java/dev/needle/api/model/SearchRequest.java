@@ -59,6 +59,10 @@ public record SearchRequest(String query, int topK, SearchMode mode, Map<String,
         return new SearchRequest(query, 10, SearchMode.HYBRID, Map.of());
     }
 
+    public SearchRequest withQuery(String q) {
+        return new SearchRequest(q, topK, mode, filters, rerank, groupByDocument, rewrite, context, followLinks);
+    }
+
     public SearchRequest withTopK(int k) {
         return new SearchRequest(query, k, mode, filters, rerank, groupByDocument, rewrite, context, followLinks);
     }

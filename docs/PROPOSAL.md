@@ -1,7 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1, M2 and M3 implemented (see [Milestone status](#milestone-status)). Everything after M3 is a
-proposal.
+**Status:** M1, M2 and M3 implemented, M4 in progress (see [Milestone status](#milestone-status)).
+Everything after the M4 steps marked done is a proposal.
 
 ## 1. Goal
 
@@ -62,7 +62,9 @@ Query:   Query -> Rewriter -> +- BM25 (Lucene)  -+
 | `Embedder` | Text -> vector (separate query/document paths for prefix-sensitive models) | `HashingEmbedder`, `OpenAiCompatibleEmbedder`, `OnnxEmbedder` |
 | `Fuser` | Merge ranked lists from retrievers | `ReciprocalRankFusion` |
 | `Reranker` | Re-score candidates (cross-encoder, LLM) | no-op default, `HttpReranker` |
-| *Planned:* `Enricher`, `QueryRewriter`, `AgentPolicy`, `IndexStore` | | |
+| `QueryRewriter` | Extra queries and a hypothetical answer before retrieval | `AnthropicQueryRewriter` |
+| `AgentPolicy` | Judge a deep search's passages; ask for follow-up searches | `AnthropicAgentPolicy` |
+| *Planned:* `Enricher`, `IndexStore` | | |
 
 Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarative config is planned.
 
@@ -91,6 +93,42 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 | **M5 - ecosystem** | REST/gRPC server, Python client + LangChain/LlamaIndex adapters, Spring Boot starter, more connectors |
 
 ### Milestone status
+
+**M4 is delivered in steps, eval first:** (1) `deep` mode: an `AgentPolicy` judges each round's passages
+and asks for follow-up searches, under a budget - *done*; next: (2) `auto`, a cheap signal that escalates to
+`deep` only when the fast path looks unsure, measured as quality against the share of queries escalated;
+(3) an MCP server exposing search as a tool.
+
+Notes from M4 (1):
+
+- **`DeepSearch` is a loop around ordinary searches,** not a new pipeline: round 1 searches the query, the
+  policy judges the kept passages plus up to 10 new ones, and its follow-up queries (at most 3, not
+  rewritten again) are searched in the next round. It stops when the policy says the kept passages answer
+  the question, after 3 rounds, after 60 s, or when every follow-up was already searched. The policy
+  sees the passages afresh each round, so it can drop one it kept before; implementations can be
+  stateless.
+- **The final ranking is the policy's kept passages, in its order, then every other passage found,** fused
+  with RRF over all rounds' searches. Scores are the fused ones; order, not score, is the ranking, and a
+  kept hit carries a `kept` stage rank.
+- **Failures:** a refused or cut-off judgement (`Decision.ABSTAIN`) ends the search with what was found and
+  is named in the trace (`judgeN:abstained`); API and network errors fail the search. This is the same
+  rule as query rewriting.
+- **Measured** (HYBRID, Haiku 5.5, paired bootstrap 95% CIs, better / worse). Multi-page, released code:
+  nDCG@10 0.788 -> 0.917 (+0.129 [+0.061, +0.206], 19 / 3), `answer@10` 0.486 -> 0.713 (+0.227
+  [+0.112, +0.351], 13 / 1) at the same `chars@10`. Two earlier runs, on a build that differed only in the
+  trace and in stopping when every follow-up was a repeat, gave nDCG@10 0.942 and 0.933 and `answer@10`
+  0.675 and 0.739: judgements vary by about 0.03 nDCG@10 and 0.06 `answer@10` from run to run.
+  Single-page (earlier build): nDCG@10 0.828 -> 0.960 (+0.132 [+0.056, +0.208], 17 / 2). 1.7-1.9 API
+  calls and p50 3.4 s per query, against 5 ms for the fast path. On the first multi-page run, judging
+  the first search alone gave +0.073 [+0.016, +0.128] and no `answer@10` gain; the follow-up searches
+  added +0.081 [+0.025, +0.150] and all of the `answer@10` gain. Opus 5.5 was no better (+0.002
+  [-0.032, +0.044]) and slower, so Haiku is the default. Nothing was tuned on the sets: the budget (3
+  rounds, 3 queries, 10 passages, 2,000 characters each) and the prompt were set before the first run and
+  not changed.
+- **Caveats:** the sets are small and were labelled by the author with an LLM drafting, so an LLM judge
+  may agree with the labels more readily than a human reader would; Claude knows uv, though the prompt tells it
+  to judge from the passages alone; one corpus. The `auto` step has to show that most of this gain can be
+  had while escalating a minority of queries.
 
 **M3 is delivered in steps, eval first:** (1) multi-page eval set and `answer@k` - *done*; (2) context
 per hit (neighbours, section) - *done*; (3) following links between pages - *done*; (4) incoming links and

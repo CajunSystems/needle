@@ -1,0 +1,182 @@
+package dev.needle.core.agent;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.needle.api.model.Document;
+import dev.needle.api.model.Hit;
+import dev.needle.api.model.HitContext;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.model.SearchResult;
+import dev.needle.api.model.Trace;
+import dev.needle.api.spi.AgentPolicy;
+import dev.needle.api.spi.AgentPolicy.Decision;
+import dev.needle.core.Needle;
+import dev.needle.core.chunk.RecursiveChunker;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class DeepSearchTest {
+
+    private Needle needle;
+    private final List<List<Hit>> shown = new ArrayList<>();
+    private final List<Boolean> lastFlags = new ArrayList<>();
+
+    @BeforeEach
+    void index() {
+        needle = Needle.builder().chunker(new RecursiveChunker(60, 0)).build();
+        needle.indexAll(List.of(
+                new Document("install.md", "Install uv with the standalone installer script.\n\nUpdate it with self update."),
+                new Document("cache.md", "The cache lives in the cache directory. Clean it with cache clean."),
+                new Document("python.md", "uv downloads managed Python versions on demand."),
+                new Document("noise.md", "Install notes for an unrelated tool.")));
+    }
+
+    @AfterEach
+    void close() {
+        needle.close();
+    }
+
+    private static SearchRequest request(String q) {
+        return SearchRequest.of(q).withMode(SearchMode.LEXICAL).withTopK(10);
+    }
+
+    /** A policy that records what it was shown and answers with {@code decide(round)}. */
+    private AgentPolicy scripted(Function<Integer, Decision> decide) {
+        return (question, passages, round, last) -> {
+            shown.add(passages);
+            lastFlags.add(last);
+            return decide.apply(round);
+        };
+    }
+
+    private static List<String> docs(SearchResult r) {
+        return r.hits().stream().map(h -> h.chunk().docId()).toList();
+    }
+
+    private String idOf(int round, String docId) {
+        return shown.get(round - 1).stream().filter(h -> h.chunk().docId().equals(docId)).findFirst()
+                .orElseThrow().chunk().id();
+    }
+
+    @Test
+    void sufficientAfterOneRoundPutsTheKeptPassagesFirstAndStops() {
+        AgentPolicy policy = scripted(round -> new Decision(true, List.of(idOf(1, "noise.md")), List.of("ignored")));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT).search(request("install"));
+
+        assertEquals(1, shown.size(), "one judgement");
+        assertEquals("noise.md", docs(r).get(0), "the kept passage leads, though BM25 ranked it lower");
+        assertEquals(1, r.hits().get(0).stageRanks().get(DeepSearch.KEPT));
+        assertTrue(docs(r).contains("install.md"), "the other passages found follow");
+        assertFalse(r.hits().get(1).stageRanks().containsKey(DeepSearch.KEPT));
+        assertEquals(List.of("search1", "judge1"), r.trace().stages().stream().map(Trace.Stage::name).toList());
+    }
+
+    @Test
+    void followUpQueriesFindWhatTheFirstSearchMissedAndKeptPassagesAreShownAgain() {
+        AgentPolicy policy = scripted(round -> round == 1
+                ? new Decision(false, List.of(idOf(1, "install.md")), List.of("managed Python versions"))
+                : new Decision(true, List.of(idOf(2, "install.md"), idOf(2, "python.md")), List.of()));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT).search(request("installer script"));
+
+        assertFalse(shown.get(0).stream().anyMatch(h -> h.chunk().docId().equals("python.md")),
+                "the first search cannot find it");
+        assertEquals("install.md", shown.get(1).get(0).chunk().docId(), "kept passages come first in round 2");
+        assertEquals(List.of("install.md", "python.md"), docs(r).subList(0, 2));
+        assertEquals(List.of("search1", "judge1", "search2", "judge2"),
+                r.trace().stages().stream().map(Trace.Stage::name).toList());
+    }
+
+    @Test
+    void theLastRoundIsFlaggedAndItsQueriesAreNotSearched() {
+        AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("cache clean", "self update")));
+        new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT.withMaxRounds(2)).search(request("install"));
+
+        assertEquals(List.of(false, true), lastFlags);
+    }
+
+    @Test
+    void aRoundWhoseQueriesWereAllSearchedAlreadyEndsTheSearchWithoutAJudgement() {
+        AgentPolicy policy = scripted(round -> new Decision(false, List.of(), List.of("INSTALL")));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT).search(request("install"));
+
+        assertEquals(1, shown.size(), "no second API call for a search that would find nothing new");
+        assertEquals(List.of("search1", "judge1"), r.trace().stages().stream().map(Trace.Stage::name).toList());
+    }
+
+    @Test
+    void ifThePolicyAbstainsTheSearchEndsKeepingWhatWasKept() {
+        AgentPolicy policy = scripted(round -> round == 1
+                ? new Decision(false, List.of(idOf(1, "noise.md")), List.of("cache"))
+                : Decision.ABSTAIN);
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT).search(request("install"));
+
+        assertEquals("noise.md", docs(r).get(0), "round 1's judgement still holds");
+        assertTrue(docs(r).contains("cache.md"), "round 2's search results are still ranked");
+        assertEquals("judge2:abstained", r.trace().stages().get(3).name());
+    }
+
+    @Test
+    void keptIdsThatWereNotShownAreIgnored() {
+        AgentPolicy policy = scripted(round -> new Decision(true, List.of("python.md#0", "no-such#9"), List.of()));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT).search(request("install"));
+
+        assertFalse(docs(r).contains("python.md"), "a passage the policy never saw cannot be kept");
+        assertTrue(r.hits().stream().noneMatch(h -> h.stageRanks().containsKey(DeepSearch.KEPT)));
+    }
+
+    @Test
+    void noRoundStartsAfterTheTimeLimit() {
+        long[] now = {0};
+        AgentPolicy policy = (question, passages, round, last) -> {
+            lastFlags.add(last);
+            now[0] += Duration.ofSeconds(61).toNanos();   // the judgement took longer than the budget
+            return new Decision(false, List.of(), List.of("cache"));
+        };
+        new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT, () -> now[0]).search(request("install"));
+
+        assertEquals(List.of(false), lastFlags, "one judgement, then the deadline stops the search");
+    }
+
+    @Test
+    void groupingKeepsOnePassagePerDocumentAndTheKeptOneWins() {
+        AgentPolicy policy = scripted(round -> {
+            String second = shown.get(0).stream().filter(h -> h.chunk().docId().equals("install.md"))
+                    .reduce((a, b) -> b).orElseThrow().chunk().id();
+            return new Decision(true, List.of(second), List.of());
+        });
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT)
+                .search(request("install update").withGroupByDocument(true));
+
+        assertEquals(docs(r).size(), docs(r).stream().distinct().count(), "one hit per document: " + docs(r));
+        assertEquals(1, r.hits().get(0).stageRanks().get(DeepSearch.KEPT));
+    }
+
+    @Test
+    void contextIsAddedToTheFinalHitsOnlyAndTopKHolds() {
+        AgentPolicy policy = scripted(round -> new Decision(true, List.of(), List.of()));
+        SearchResult r = new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT)
+                .search(request("install standalone").withTopK(1).withContext(HitContext.neighbours(1)));
+
+        assertTrue(shown.get(0).size() > 1, "the policy sees a round's worth of passages, not topK");
+        shown.get(0).forEach(h -> assertNull(h.context(), "the policy judges passages without context"));
+        assertEquals(1, r.hits().size());
+        assertTrue(r.hits().get(0).text().length() > r.hits().get(0).chunk().text().length(), "context added");
+        assertEquals("context", r.trace().stages().get(r.trace().stages().size() - 1).name());
+    }
+
+    @Test
+    void budgetsMustBePositive() {
+        assertThrows(IllegalArgumentException.class, () -> new DeepSearch.Budget(0, 3, 10, Duration.ofSeconds(1)));
+        assertThrows(IllegalArgumentException.class, () -> DeepSearch.Budget.DEFAULT.withMaxRounds(0));
+    }
+}

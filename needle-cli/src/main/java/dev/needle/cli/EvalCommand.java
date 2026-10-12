@@ -2,9 +2,11 @@ package dev.needle.cli;
 
 import dev.needle.api.model.HitContext;
 import dev.needle.api.model.SearchMode;
+import dev.needle.api.spi.AgentPolicy;
 import dev.needle.api.spi.Embedder;
 import dev.needle.api.spi.QueryRewriter;
 import dev.needle.core.Needle;
+import dev.needle.core.agent.DeepSearch;
 import dev.needle.core.rewrite.CachingQueryRewriter;
 import dev.needle.embed.CachingEmbedder;
 import dev.needle.eval.EvalQuery;
@@ -69,6 +71,9 @@ final class EvalCommand implements Callable<Integer> {
     @Mixin
     ContextOptions context;
 
+    @Mixin
+    AgentOptions agent;
+
     @Override
     public Integer call() {
         if (!Files.isDirectory(options.indexDir)) {
@@ -78,7 +83,8 @@ final class EvalCommand implements Callable<Integer> {
         try {
             return evaluate();
         } catch (IllegalArgumentException | IllegalStateException | dev.needle.embed.RerankException
-                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException e) {
+                | dev.needle.onnx.ModelException | dev.needle.anthropic.RewriteException
+                | dev.needle.anthropic.AgentException e) {
             System.err.println(e.getMessage());
             return 2;
         } catch (UncheckedIOException | IOException e) {
@@ -93,6 +99,7 @@ final class EvalCommand implements Callable<Integer> {
 
         rerank.validate(); // before loading the embedder, which may mean a download
         rewriter.validate();
+        agent.validate();
         context.build(); // validate flags before loading anything
         Embedder embedder = options.build();
         try {
@@ -101,6 +108,7 @@ final class EvalCommand implements Callable<Integer> {
             EmbedderOptions.release(embedder);
             rerank.release();
             rewriter.release();
+            agent.release();
         }
     }
 
@@ -108,6 +116,14 @@ final class EvalCommand implements Callable<Integer> {
         Embedder cached = embedder == null ? null : new CachingEmbedder(embedder, 100_000);
         QueryRewriter built = rewriter.build();
         QueryRewriter rewrites = built == null ? null : new CachingQueryRewriter(built, 100_000);
+        AgentPolicy policy = agent.build();
+        int[] judgements = {0};
+        AgentPolicy counting = policy == null ? null : (q, passages, round, last) -> {
+            judgements[0]++;
+            return policy.judge(q, passages, round, last);
+        };
+        // Deep columns are measured once, without warm-up: every pass would pay for the API calls again.
+        Evaluator deepEvaluator = new Evaluator(ks, 0);
         List<EvalReport> reports = new ArrayList<>();
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(cached)
                 .queryRewriter(rewrites).readOnly(true).build()) {
@@ -162,6 +178,18 @@ final class EvalCommand implements Callable<Integer> {
                             reports.add(evaluator.run(label, searcher, queries, mode, false));
                             if (rerank.enabled()) {
                                 reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                            }
+                            if (counting != null) {
+                                DeepSearch deep = new DeepSearch(needle, counting, agent.budget());
+                                Evaluator.Searcher deepSearcher = request -> deep.search(request.withRewrite(rewrite)
+                                        .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
+                                int before = judgements[0];
+                                reports.add(deepEvaluator.run(label + "+deep", deepSearcher, queries, mode, false));
+                                notes.add(String.format("%s+deep: %.2f judgements/query (each one API call), "
+                                        + "latency includes them", label, (judgements[0] - before) / (double) queries.size()));
+                                if (rerank.enabled()) {
+                                    reports.add(deepEvaluator.run(label + "+rerank+deep", deepSearcher, queries, mode, true));
+                                }
                             }
                         }
                     }
