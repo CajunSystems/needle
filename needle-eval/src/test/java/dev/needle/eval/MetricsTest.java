@@ -52,4 +52,33 @@ class MetricsTest {
         assertEquals(dcg / idcg, Metrics.ndcg(List.of("b", "a"), q, 2), 1e-12);
         assertEquals(1.0, Metrics.ndcg(List.of("a", "b"), q, 2), 1e-12);
     }
+
+    @Test
+    void answerCoverageIgnoresCaseWhitespaceAndMarkdownMarkers() {
+        List<String> texts = List.of("Run `uv sync --locked`\nin CI.", "Set **UV_FROZEN** to skip it.");
+        List<String> answers = List.of("uv sync --locked in ci", "uv_frozen", "uv lock --check");
+
+        assertEquals(1.0 / 3, Metrics.answerCoverage(texts, answers, 1), 1e-9);
+        assertEquals(2.0 / 3, Metrics.answerCoverage(texts, answers, 2), 1e-9);
+        assertEquals(2.0 / 3, Metrics.answerCoverage(texts, answers, 10), 1e-9, "k beyond the results");
+    }
+
+    @Test
+    void aPhraseMustBeInOneResultNotSplitAcrossTwo() {
+        List<String> texts = List.of("first doc ends with run uv sync", "--locked in CI starts the second");
+        assertEquals(0.0, Metrics.answerCoverage(texts, List.of("uv sync --locked"), 2), 1e-9);
+    }
+
+    @Test
+    void markdownLinksAndEscapesDoNotBreakAPhrase() {
+        List<String> texts = List.of("Create it with the [`uv python pin`](../cli.md#pin) command. Use \\# for comments.");
+        assertEquals(1.0, Metrics.answerCoverage(texts,
+                List.of("create it with the uv python pin command", "use # for comments"), 1), 1e-9);
+    }
+
+    @Test
+    void noAnswersIsAnError() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> Metrics.answerCoverage(List.of("text"), List.of(), 1));
+    }
 }

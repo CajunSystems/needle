@@ -28,7 +28,8 @@ import picocli.CommandLine.Parameters;
 final class EvalCommand implements Callable<Integer> {
 
     @Parameters(index = "0", description = "JSON Lines file: {\"id\":\"q1\",\"query\":\"...\",\"relevant\":[\"doc/path.md\"]} "
-            + "or \"relevant\":{\"doc.md\":2,\"other.md\":1} for graded judgments. Document ids are the paths shown by `needle query`.")
+            + "or \"relevant\":{\"doc.md\":2,\"other.md\":1} for graded judgments. Document ids are the paths shown by `needle query`. "
+            + "Optional \"answers\":[\"phrase\", ...] adds answer@k: the share of those phrases found in the returned text.")
     Path queriesFile;
 
     @Option(names = "--modes", split = ",", description = "Modes to compare. Default: LEXICAL, plus SEMANTIC and HYBRID "
@@ -116,6 +117,11 @@ final class EvalCommand implements Callable<Integer> {
             }
 
             List<String> notes = new ArrayList<>();
+            long withAnswers = queries.stream().filter(q -> !q.answers().isEmpty()).count();
+            if (withAnswers > 0) {
+                notes.add(String.format("answer@k: share of answer phrases in the returned text, over the %d of %d "
+                        + "queries that list answers", withAnswers, queries.size()));
+            }
             if (rewrites != null) {
                 // Rewrite every query once up front: every mode and pass then searches the same rewrite, and
                 // the API call stays out of the per-mode latency (it is reported here instead).

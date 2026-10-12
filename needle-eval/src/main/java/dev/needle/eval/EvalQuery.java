@@ -16,12 +16,15 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * A query with relevance judgments at the <em>document</em> level.
+ * A query with relevance judgments at the <em>document</em> level, and optionally at the passage level.
  *
  * @param relevance document id to graded relevance (1 = relevant, higher = more relevant);
  *                  at least one document must have a grade above 0
+ * @param answers   short phrases that make up the answer (may be empty); {@code answer@k} is the share of
+ *                  them that appear in the text the top k results return, which measures whether results
+ *                  carry the answer and not just point at the right document
  */
-public record EvalQuery(String id, String query, Map<String, Integer> relevance) {
+public record EvalQuery(String id, String query, Map<String, Integer> relevance, List<String> answers) {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -29,6 +32,11 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(query, "query");
         relevance = Map.copyOf(relevance);
+        answers = answers == null ? List.of() : List.copyOf(answers);
+        if (answers.stream().anyMatch(a -> Metrics.normalize(a).isEmpty())) {
+            // "__" or "**" is not blank but matches everything once normalised.
+            throw new IllegalArgumentException("query '" + id + "' has an answer that is empty once normalised");
+        }
         if (relevance.values().stream().noneMatch(g -> g > 0)) {
             throw new IllegalArgumentException("query '" + id + "' has no relevant documents");
         }
@@ -37,11 +45,17 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
         }
     }
 
+    /** A query judged at the document level only. */
+    public EvalQuery(String id, String query, Map<String, Integer> relevance) {
+        this(id, query, relevance, List.of());
+    }
+
     /**
      * Loads queries from JSON Lines. Each line is either
      * <pre>{"id": "q1", "query": "...", "relevant": ["docA", "docB"]}</pre> (binary relevance) or
      * <pre>{"id": "q1", "query": "...", "relevant": {"docA": 2, "docB": 1}}</pre> (graded).
-     * {@code id} is optional and defaults to the line number. Blank lines are ignored.
+     * {@code id} is optional and defaults to the line number. An optional {@code "answers": ["phrase", ...]}
+     * adds passage-level judgments. Other fields are ignored. Blank lines are ignored.
      */
     public static List<EvalQuery> loadJsonl(Path file) {
         List<String> lines;
@@ -111,7 +125,20 @@ public record EvalQuery(String id, String query, Map<String, Integer> relevance)
         } else {
             throw new IllegalArgumentException("\"relevant\" must be an array of document ids or an object of id -> grade");
         }
-        return new EvalQuery(id, node.get("query").asText(), relevance);
+        List<String> answers = new ArrayList<>();
+        JsonNode ans = node.get("answers");
+        if (ans != null && !ans.isNull()) {
+            if (!ans.isArray()) {
+                throw new IllegalArgumentException("\"answers\" must be an array of strings");
+            }
+            for (JsonNode a : ans) {
+                if (!a.isTextual()) {
+                    throw new IllegalArgumentException("\"answers\" entries must be strings, got " + a);
+                }
+                answers.add(a.asText());
+            }
+        }
+        return new EvalQuery(id, node.get("query").asText(), relevance, answers);
     }
 
     /** Relevant document ids (grade above 0) across all queries that are not in {@code knownDocs}. */
