@@ -1,0 +1,96 @@
+package dev.needle.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.needle.api.model.Chunk;
+import dev.needle.api.model.Document;
+import dev.needle.api.model.Hit;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.model.SearchResult;
+import dev.needle.core.chunk.FormatAwareChunker;
+import dev.needle.core.chunk.MarkdownChunker;
+import dev.needle.core.index.LuceneIndex;
+import dev.needle.core.links.LinkFollower;
+import dev.needle.core.links.MarkdownLinks;
+import dev.needle.core.links.MarkdownLinks.Link;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class LinksTest {
+
+    @Test
+    void relativeLinksResolveAgainstTheLinkingDocument() {
+        String text = "See [the lockfile](../layout.md#the-lockfile), [sync](./sync.md), [site](https://x.io/a.md), "
+                + "[here](#local), ![img](pic.png), [again](./sync.md) and [root](/guides/projects.md).";
+        assertEquals(List.of(new Link("concepts/layout.md", "the-lockfile"), new Link("concepts/projects/sync.md", ""),
+                        new Link("guides/projects.md", "")),
+                MarkdownLinks.extract(text, "concepts/projects/config.md"));
+        assertTrue(MarkdownLinks.extract("[up](../../../x.md)", "a/b.md").isEmpty(), "escaping the root is not a link");
+    }
+
+    @Test
+    void anchorsAreTheSlugsStaticSiteGeneratorsGiveHeadings() {
+        assertEquals("the-lockfile", MarkdownLinks.slug("The lockfile"));
+        assertEquals("uvlock", MarkdownLinks.slug("`uv.lock`"));
+        assertEquals("python-version-files", MarkdownLinks.slug("Python version files"));
+        assertEquals("cafe-creme", MarkdownLinks.slug("Café — crème"));
+    }
+
+    private static Chunk md(String doc, int ordinal, String section, String body) {
+        return new Chunk(doc + "#" + ordinal, doc, ordinal, section + "\n\n" + body, Map.of(MarkdownChunker.SECTION, section));
+    }
+
+    @Test
+    void anAnchorLandsOnItsSectionAndAPlainLinkOnTheBestCandidateOrFirstChunk() {
+        Map<String, List<Chunk>> docs = Map.of(
+                "a.md", List.of(md("a.md", 0, "A", "see [b](b.md#the-lockfile) and [c](c.md) and [a](a.md) and [x](x.md)")),
+                "b.md", List.of(md("b.md", 0, "B", "intro"), md("b.md", 1, "B > The lockfile", "details")),
+                "c.md", List.of(md("c.md", 0, "C", "intro"), md("c.md", 1, "C > More", "more")));
+        LinkFollower follower = new LinkFollower(
+                ids -> Map.of("a.md#0", MarkdownLinks.extract(docs.get("a.md").get(0).text(), "a.md")),
+                id -> docs.getOrDefault(id, List.of()));
+        List<Hit> candidates = List.of(new Hit(docs.get("a.md").get(0), 1, Map.of()), new Hit(docs.get("c.md").get(1), 0.5, Map.of()));
+
+        List<Hit> linked = follower.follow(candidates, 10);
+
+        // b's anchored section; c's best candidate chunk; no self-link back to a; x is not indexed.
+        assertEquals(List.of("b.md#1", "c.md#1"), linked.stream().map(h -> h.chunk().id()).toList());
+    }
+
+    @Test
+    void searchFollowsLinksAndAnOldIndexRefusesTo(@TempDir Path dir) {
+        try (Needle n = Needle.builder().chunker(new FormatAwareChunker()).build()) {
+            n.indexAll(List.of(
+                    new Document("guide.md", "# Guide\n\nLock with uv. Details in [the lockfile](ref/lock.md#format).", Map.of("format", "markdown")),
+                    new Document("ref/lock.md", "# Lock\n\n## Format\n\nThe file is TOML.", Map.of("format", "markdown"))));
+            SearchRequest req = SearchRequest.of("lock with uv").withMode(SearchMode.LEXICAL).withFollowLinks(true);
+            SearchResult r = n.search(req);
+            assertTrue(r.hits().stream().anyMatch(h -> h.stageRanks().containsKey("links")
+                    && h.chunk().text().contains("TOML")), r.hits().toString());
+            assertTrue(r.trace().stages().stream().anyMatch(s -> s.name().equals("links")));
+        }
+
+        // An index as an older release wrote it: the vector size recorded, no link data.
+        try (var fs = org.apache.lucene.store.FSDirectory.open(dir);
+                var w = new org.apache.lucene.index.IndexWriter(fs, new org.apache.lucene.index.IndexWriterConfig())) {
+            w.setLiveCommitData(Map.of("needle.vectorDims", "0").entrySet());
+            w.commit();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        try (Needle n = Needle.builder().indexDir(dir).readOnly(true).build()) {
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> n.search(SearchRequest.of("x").withMode(SearchMode.LEXICAL).withFollowLinks(true)));
+            assertTrue(e.getMessage().contains("Re-index"), e.getMessage());
+            assertFalse(n.search(SearchRequest.of("x").withMode(SearchMode.LEXICAL)).hits().size() > 0,
+                    "without links the old index still searches");
+        }
+    }
+}

@@ -15,6 +15,7 @@ import dev.needle.api.spi.QueryRewriter;
 import dev.needle.api.spi.Reranker;
 import dev.needle.core.chunk.RecursiveChunker;
 import dev.needle.core.context.ContextExpander;
+import dev.needle.core.links.LinkFollower;
 import dev.needle.core.fusion.ReciprocalRankFusion;
 import dev.needle.core.index.LuceneIndex;
 import java.io.Closeable;
@@ -43,6 +44,8 @@ public final class Needle implements Closeable {
     private static final int EMBED_BATCH = 64;
     private static final int DEEPEN_FACTOR = 4;
     private static final int MAX_POOL = 1000;
+    /** Fused candidates whose outgoing links are followed. */
+    private static final int LINK_SOURCES = 10;
 
     private final LuceneIndex index;
     private final Chunker chunker;
@@ -157,6 +160,10 @@ public final class Needle implements Closeable {
         if (mode == SearchMode.HYBRID && !semantic) {
             mode = SearchMode.LEXICAL;
         }
+        if (request.followLinks() && !index.hasLinkData()) {
+            throw new IllegalStateException("This index was built without link data, so links cannot be followed. "
+                    + "Re-index into a fresh directory to record them.");
+        }
 
         int topK = request.topK();
         boolean rerankOn = request.rerank();
@@ -228,6 +235,14 @@ public final class Needle implements Closeable {
             long t = System.nanoTime();
             int total = Math.max(1, lists.values().stream().mapToInt(List::size).sum());
             candidates = fuser.fuse(lists, total);
+            if (request.followLinks()) {
+                // The pages the best candidates link to become one more list, fused with the rest.
+                long tl = System.nanoTime();
+                List<Hit> linked = new LinkFollower(index::outlinks, index::documentChunks).follow(candidates, LINK_SOURCES);
+                lists.put(ReciprocalRankFusion.LINKS, linked);
+                candidates = fuser.fuse(lists, total + linked.size());
+                stages.add(stage("links", tl, linked.size()));
+            }
             if (request.groupByDocument()) {
                 candidates = bestChunkPerDocument(candidates);
             }

@@ -54,6 +54,9 @@ final class EvalCommand implements Callable<Integer> {
     @Option(names = "--show-misses", description = "List queries for which no relevant document was retrieved")
     boolean showMisses;
 
+    @Option(names = "--links", description = "Also report every mode with link following (MODE+links)")
+    boolean links;
+
     @Mixin
     EmbedderOptions options;
 
@@ -150,13 +153,16 @@ final class EvalCommand implements Callable<Integer> {
                 // and rerank stages differ between columns.
                 HitContext hitContext = context.build();
                 for (boolean rewrite : rewrites == null ? List.of(false) : List.of(false, true)) {
-                    for (boolean withContext : context.enabled() ? List.of(false, true) : List.of(false)) {
-                        Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite)
-                                .withContext(withContext ? hitContext : HitContext.NONE));
-                        String label = mode.name() + (rewrite ? "+rewrite" : "") + (withContext ? "+context" : "");
-                        reports.add(evaluator.run(label, searcher, queries, mode, false));
-                        if (rerank.enabled()) {
-                            reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                    for (boolean withLinks : links ? List.of(false, true) : List.of(false)) {
+                        for (boolean withContext : context.enabled() ? List.of(false, true) : List.of(false)) {
+                            Evaluator.Searcher searcher = request -> needle.search(request.withRewrite(rewrite)
+                                    .withFollowLinks(withLinks).withContext(withContext ? hitContext : HitContext.NONE));
+                            String label = mode.name() + (rewrite ? "+rewrite" : "") + (withLinks ? "+links" : "")
+                                    + (withContext ? "+context" : "");
+                            reports.add(evaluator.run(label, searcher, queries, mode, false));
+                            if (rerank.enabled()) {
+                                reports.add(evaluator.run(label + "+rerank", searcher, queries, mode, true));
+                            }
                         }
                     }
                 }

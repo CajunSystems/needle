@@ -17,11 +17,22 @@ public final class ReciprocalRankFusion implements Fuser {
 
     public static final int DEFAULT_K = 60;
 
+    /** The list of pages that the best candidates link to (see {@code SearchRequest.followLinks}). */
+    public static final String LINKS = "links";
+
+    /**
+     * Default weights: the {@code links} list at 0.25, every retriever at 1. Linked pages should join the
+     * results, not displace what matched the query; on the uv docs sets, weight 1 lowered recall@1 and
+     * 0.25 raised nDCG@10 for HYBRID on both (chosen on those sets, so treat the size of the gain as
+     * optimistic).
+     */
+    public static final Map<String, Double> DEFAULT_WEIGHTS = Map.of(LINKS, 0.25);
+
     private final int k;
     private final Map<String, Double> weights;
 
     public ReciprocalRankFusion() {
-        this(DEFAULT_K, Map.of());
+        this(DEFAULT_K, DEFAULT_WEIGHTS);
     }
 
     /** @param weights optional per-retriever weights; missing entries default to 1.0 */

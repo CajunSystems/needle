@@ -285,6 +285,18 @@ class MainTest {
     }
 
     @Test
+    void linksPullInTheLinkedPage(@TempDir Path tmp) throws Exception {
+        Path docs = Files.createDirectories(tmp.resolve("docs"));
+        Files.writeString(docs.resolve("guide.md"), "# Guide\n\nLock with uv. Details in [the lockfile](ref.md#format).");
+        Files.writeString(docs.resolve("ref.md"), "# Reference\n\n## Format\n\nThe file is TOML.");
+        String idx = tmp.resolve("idx").toString();
+        run(0, "index", docs.toString(), "-i", idx, "--embedder", "none");
+
+        String out = run(0, "query", "lock with uv", "-i", idx, "--embedder", "none", "--links", "--explain");
+        assertTrue(out.contains("ref.md") && out.contains("links="), out);
+    }
+
+    @Test
     void aMissingRerankApiKeyProducesAHintNotJustA401(@TempDir Path tmp) throws Exception {
         Path idx = smallIndex(tmp, "--embedder", "none");
         var calls = new java.util.concurrent.atomic.AtomicInteger();

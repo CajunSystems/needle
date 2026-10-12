@@ -93,8 +93,23 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 ### Milestone status
 
 **M3 is delivered in steps, eval first:** (1) multi-page eval set and `answer@k` - *done*; (2) context
-per hit (neighbours, section) - *done*; next: link-following between pages, then the document/section
-hierarchy as graph edges.
+per hit (neighbours, section) - *done*; (3) following links between pages - *done*; next: the
+document/section hierarchy and incoming links as graph edges.
+
+Notes from M3 (3):
+
+- **Links are stored per chunk at index time** (resolved Markdown links, with anchors), and the index
+  records that it has link data. An older index refuses link-following rather than following a partial
+  graph.
+- **The linked pages are one more ranked list in RRF, weighted 0.25,** ordered by the rank of the linking
+  candidate. At weight 1 they displaced the top match (HYBRID recall@1 0.529 -> 0.481 on the single-page
+  set); at 0.25 HYBRID nDCG@10 rose on both sets (+0.044 [+0.010, +0.080] multi-page, +0.060
+  [+0.022, +0.106] single-page). The weight was picked from {1, 0.5, 0.25} on these sets, so the gain is
+  optimistic; another corpus has to confirm it before link-following becomes a default.
+- **It needs two retrievers.** With LEXICAL or SEMANTIC alone the effect is mixed, and LEXICAL recall@1 on
+  the single-page set drops, because one quarter-weight list can still outrank a single retriever's top.
+- All 94 anchored links in the uv docs land on a heading: anchors are matched by the MkDocs/GitHub slug of
+  a chunk's innermost heading.
 
 Notes from M3 (2):
 

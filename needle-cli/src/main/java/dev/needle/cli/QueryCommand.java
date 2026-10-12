@@ -37,6 +37,10 @@ final class QueryCommand implements Callable<Integer> {
     @Option(names = "--explain", description = "Show per-stage ranks and timings")
     boolean explain;
 
+    @Option(names = "--links", description = "Also rank the pages the best results link to (needs an index "
+            + "built with link data)")
+    boolean links;
+
     @Mixin
     EmbedderOptions options;
 
@@ -82,7 +86,8 @@ final class QueryCommand implements Callable<Integer> {
         try (Needle needle = rerank.apply(Needle.builder()).indexDir(options.indexDir).embedder(embedder)
                 .queryRewriter(recording).readOnly(true).build()) {
             SearchResult result =
-                    needle.search(new SearchRequest(query, topK, mode, filters).withContext(hitContext));
+                    needle.search(new SearchRequest(query, topK, mode, filters).withContext(hitContext)
+                            .withFollowLinks(links));
             int i = 1;
             for (Hit hit : result.hits()) {
                 System.out.printf("%d. %s  (score %.4f%s)%n", i++, hit.chunk().metadata().getOrDefault("path",

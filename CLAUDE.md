@@ -24,10 +24,10 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 - `needle-api`: the model (`Document`, `Chunk`, `Hit`, `SearchRequest`, `HitContext`, `Trace`) and the SPIs
   (`Embedder`, `Reranker`, `QueryRewriter`, `Chunker`, `Fuser`, `DocumentSource`). Keep public
   signatures working: add record components with the old constructors kept, add SPI methods as defaults.
-- `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, rerank,
-  context), `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
+- `needle-core`: `Needle` (the facade and the search pipeline: rewrite, embed, retrieve, fuse, follow
+  links, rerank, context), `LuceneIndex` (postings + HNSW in one index, commit data for vector size and embedder
   fingerprint), chunkers (`RecursiveChunker`, `MarkdownChunker`, `FormatAwareChunker`), RRF,
-  `ContextExpander`, `CachingQueryRewriter`.
+  `ContextExpander`, `MarkdownLinks` and `LinkFollower` (links between documents), `CachingQueryRewriter`.
 - `needle-ingest`: `FileSystemSource`, `HtmlToMarkdown`, the `FileParser` hook.
 - `needle-embed`: OpenAI-compatible embedder, `HashingEmbedder` (offline, lexical only), HTTP reranker,
   `CachingEmbedder`. Plain `java.net.http` + Jackson.
@@ -47,6 +47,8 @@ Optional capabilities with heavy or networked dependencies live in their own mod
   `fingerprint()` and refuses a different one, on writable and read-only opens. An index from before
   fingerprints stays size-checked and is never given one after the fact. A fingerprint must cover
   everything that changes the vectors and must be cheap (no network or model calls).
+- **Features that depend on index data refuse an index without it,** rather than working partially: link
+  following needs the `needle.links` commit flag that new indexes record.
 - **Opening an existing index writes nothing by itself,** and a read-only open takes no lock and writes
   nothing, so queries can run alongside an indexer.
 - **Failures are explicit.** In the CLI a bad flag, a mismatched index or an API error is a one-line
@@ -74,6 +76,8 @@ Optional capabilities with heavy or networked dependencies live in their own mod
 - A quality claim in the docs states its set, the paired-bootstrap 95% CI of the difference, how many
   queries got better and worse, and the caveats. Absolute baselines carry no CI; differences do.
 - Read `answer@k` together with `chars@k`: more text finds more answers trivially.
+- A parameter chosen by looking at an eval set (a weight, a threshold) makes the gain on that set
+  optimistic: say which values were tried and that the set was used to choose.
 - A change that cannot be measured on an existing set either adds one (labelled first) or says plainly
   that it is not measured.
 
