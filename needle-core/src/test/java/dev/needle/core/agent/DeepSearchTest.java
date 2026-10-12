@@ -272,6 +272,31 @@ class DeepSearchTest {
     }
 
     @Test
+    void anEscalatedQueryIsRewrittenOnceAndAConfidentOneKeepsTopKAndContext() {
+        int[] rewrites = {0};
+        dev.needle.api.spi.QueryRewriter counting = (q, answer) -> {
+            rewrites[0]++;
+            return dev.needle.api.spi.QueryRewriter.Rewrite.NONE;
+        };
+        try (Needle hybrid = Needle.builder().embedder(CONCEPTS).chunker(new RecursiveChunker(20, 0))
+                .queryRewriter(counting).build()) {
+            hybrid.indexAll(List.of(new Document("repair.md", "car repair guide.\n\nTools you need first."),
+                    new Document("billing.md", "automobile invoice bill receipt invoice")));
+            DeepSearch deep = new DeepSearch(hybrid, scripted(round -> new Decision(true, List.of(), List.of())),
+                    DeepSearch.Budget.DEFAULT);
+
+            deep.searchAuto(SearchRequest.of("automobile"));
+            assertEquals(1, shown.size(), "escalated");
+            assertEquals(1, rewrites[0], "the fast search's rewrite serves as round 1's");
+
+            SearchResult sure = deep.searchAuto(SearchRequest.of("car").withTopK(1).withContext(HitContext.neighbours(1)));
+            assertEquals(1, shown.size(), "not escalated");
+            assertEquals(1, sure.hits().size(), "topK holds although the fast search fetched a round's worth");
+            assertTrue(sure.hits().get(0).text().contains("Tools you need"), "context added: " + sure.hits().get(0).text());
+        }
+    }
+
+    @Test
     void autoNeedsHybridSearchOnAnIndexWithVectors() {
         DeepSearch lexicalOnly = new DeepSearch(needle, scripted(r -> Decision.ABSTAIN), DeepSearch.Budget.DEFAULT);
         assertThrows(IllegalArgumentException.class, () -> lexicalOnly.searchAuto(SearchRequest.of("install")));
