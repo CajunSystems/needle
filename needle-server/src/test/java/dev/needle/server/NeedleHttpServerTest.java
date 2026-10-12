@@ -115,6 +115,12 @@ class NeedleHttpServerTest {
         assertError(404, "under /v1/", call("GET", "/", null));
         assertError(400, "id query parameter is required", call("GET", "/v1/document", null));
         assertError(400, "format must be", call("PUT", id("a.txt"), Map.of("text", "x", "format", "pdf")));
+        assertError(400, "unknown field \"context.neighbors\"",
+                call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("neighbors", 3))));
+        assertError(400, "context.neighbours only applies to mode neighbours",
+                call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("mode", "section", "neighbours", 3))));
+        assertError(400, "context.max_chars has no effect with mode none",
+                call("POST", "/v1/search", Map.of("query", "x", "context", Map.of("mode", "none", "max_chars", 50))));
     }
 
     private static void assertError(int status, String message, Reply r) {

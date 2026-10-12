@@ -29,6 +29,8 @@ final class Api {
 
     static final int MAX_TOP_K = 100;
 
+    private static final List<String> CONTEXT_FIELDS = List.of("mode", "neighbours", "max_chars");
+
     /** {@code POST /v1/search}. Absent fields take the defaults documented in docs/api.md. */
     record SearchBody(String query, Integer topK, String mode, Map<String, String> filters, Boolean onePerDocument,
             Boolean followLinks, Boolean rerank, Boolean rewrite, JsonNode context, String depth, Boolean explain) {}
@@ -140,11 +142,26 @@ final class Api {
         if (node.isTextual()) {
             mode = node.asText();
         } else if (node.isObject()) {
+            // Read by hand, so checked by hand: an unknown or inapplicable key is refused, as at the top level.
+            for (java.util.Iterator<String> it = node.fieldNames(); it.hasNext(); ) {
+                String field = it.next();
+                if (!CONTEXT_FIELDS.contains(field)) {
+                    throw ApiException.badRequest("unknown field \"context." + field + "\"; known fields: "
+                            + CONTEXT_FIELDS);
+                }
+            }
             mode = node.path("mode").asText("neighbours");
+            boolean byNeighbours = mode.equalsIgnoreCase("neighbours") || mode.equalsIgnoreCase("neighbors");
             if (node.has("neighbours")) {
+                if (!byNeighbours) {
+                    throw ApiException.badRequest("context.neighbours only applies to mode neighbours");
+                }
                 neighbours = positive(node.get("neighbours"), "context.neighbours");
             }
             if (node.has("max_chars")) {
+                if (mode.equalsIgnoreCase("none")) {
+                    throw ApiException.badRequest("context.max_chars has no effect with mode none");
+                }
                 maxChars = positive(node.get("max_chars"), "context.max_chars");
             }
         } else {

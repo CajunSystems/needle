@@ -47,7 +47,9 @@ started with a reranker, a query rewriter, an agent (`--deep`).
  "trace": [{"name": "lexical", "ms": 1.2, "results": 50}, ...]}
 ```
 
-`context` is present only when asked for; `ranks` and `trace` only with `explain`.
+`context` is present only when asked for; `ranks` and `trace` only with `explain`. In a `context` object,
+`mode` defaults to `neighbours`, `neighbours` to 1 and `max_chars` to 4000; `neighbours` is refused with
+another mode and `max_chars` with mode `none`.
 
 ## `GET /v1/documents`
 
