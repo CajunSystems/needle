@@ -2,9 +2,9 @@
 
 Needle is a **pluggable hybrid search library for the JVM** (Java 21, Maven multi-module): BM25 and dense
 vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with optional reranking, query
-rewriting and per-hit context. **M1** (useful core) and **M2** (quality: rerankers, in-process ONNX
-embedder, eval harness, structure-aware chunking, Tika parsing, query rewriting) are done; **M3** (graph)
-is in progress. `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from"
+rewriting and per-hit context. **M1** (useful core), **M2** (quality: rerankers, in-process ONNX embedder,
+eval harness, structure-aware chunking, Tika parsing, query rewriting) and **M3** (graph: per-hit context,
+link-following) are done. `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from"
 sections, why each step was built the way it was. Read those before changing a step's behaviour.
 
 ## Build & test
