@@ -84,6 +84,20 @@ class LinksTest {
     }
 
     @Test
+    void aPageDeletedWhileFollowingIsSkippedNotACrash() {
+        Chunk source = md("a.md", 0, "A", "see [b](b.md)");
+        int[] reads = {0};
+        // The first read finds b.md, any later read sees it deleted: one read must decide.
+        LinkFollower follower = new LinkFollower(
+                ids -> Map.of("a.md#0", MarkdownLinks.extract(source.text(), "a.md")),
+                id -> id.equals("b.md") && reads[0]++ == 0 ? List.of(md("b.md", 0, "B", "x")) : List.of());
+        assertEquals(List.of("b.md#0"),
+                follower.follow(List.of(new Hit(source, 1, Map.of())), 10).stream().map(h -> h.chunk().id()).toList());
+        reads[0] = 1;   // now deleted before the first read
+        assertTrue(follower.follow(List.of(new Hit(source, 1, Map.of())), 10).isEmpty());
+    }
+
+    @Test
     void aLinkCannotBringInAPageTheFiltersExclude() {
         try (Needle n = Needle.builder().chunker(new FormatAwareChunker()).build()) {
             n.indexAll(List.of(

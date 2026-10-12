@@ -314,7 +314,7 @@ from 0.529 to 0.481. HYBRID with links, on both uv sets:
 | HYBRID | multi-page set (29) | single-page set (35) |
 |---|---|---|
 | nDCG@10 | 0.788 -> 0.831, +0.044 [+0.010, +0.080], 11 better / 3 worse | 0.828 -> 0.888, +0.060 [+0.022, +0.106], 9 / 1 |
-| MRR@10 | 0.874 -> 0.885, +0.011 [-0.017, +0.052] | 0.837 -> 0.897, +0.060 [+0.010, +0.124], 4 / 1 |
+| MRR@10 | 0.874 -> 0.885, +0.011 [-0.017, +0.052], 1 / 1 | 0.837 -> 0.897, +0.060 [+0.010, +0.124], 4 / 1 |
 | recall@5 | 0.845, unchanged | 0.929, unchanged |
 
 Paired bootstrap 95% CIs. **The weight was chosen after measuring on these same sets, so read the gains as

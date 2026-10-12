@@ -8,7 +8,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -44,16 +43,16 @@ public final class LinkFollower {
     public List<Hit> follow(List<Hit> candidates, int sources, java.util.function.Predicate<Chunk> allowed) {
         List<Hit> top = candidates.subList(0, Math.min(sources, candidates.size()));
         Map<String, List<MarkdownLinks.Link>> links = outlinks.apply(top.stream().map(h -> h.chunk().id()).toList());
-        Map<String, Optional<String>> docIds = new HashMap<>();
-        Map<String, List<Chunk>> chunks = new HashMap<>();
+        // Link path -> the resolved document's chunks, read once: resolving and fetching in two reads could
+        // see different index snapshots, and a page deleted in between would leave an empty list.
+        Map<String, List<Chunk>> byPath = new HashMap<>();
         Map<String, Hit> out = new LinkedHashMap<>();
         for (Hit source : top) {
             for (MarkdownLinks.Link link : links.getOrDefault(source.chunk().id(), List.of())) {
-                Optional<String> doc = docIds.computeIfAbsent(link.path(), this::resolve);
-                if (doc.isEmpty() || doc.get().equals(source.chunk().docId())) {
+                List<Chunk> docChunks = byPath.computeIfAbsent(link.path(), this::resolve);
+                if (docChunks.isEmpty() || docChunks.get(0).docId().equals(source.chunk().docId())) {
                     continue;                                  // not indexed, or a link back into the same page
                 }
-                List<Chunk> docChunks = chunks.computeIfAbsent(doc.get(), documentChunks);
                 Chunk target = target(docChunks, link.anchor(), candidates);
                 if (allowed.test(target)) {
                     out.putIfAbsent(target.id(), new Hit(target, 0, Map.of()));
@@ -63,8 +62,15 @@ public final class LinkFollower {
         return new ArrayList<>(out.values());
     }
 
-    private Optional<String> resolve(String path) {
-        return MarkdownLinks.candidates(path).stream().filter(id -> !documentChunks.apply(id).isEmpty()).findFirst();
+    /** The chunks of the first candidate id that names an indexed document; empty if none does. */
+    private List<Chunk> resolve(String path) {
+        for (String id : MarkdownLinks.candidates(path)) {
+            List<Chunk> chunks = documentChunks.apply(id);
+            if (!chunks.isEmpty()) {
+                return chunks;
+            }
+        }
+        return List.of();
     }
 
     private static Chunk target(List<Chunk> doc, String anchor, List<Hit> candidates) {
