@@ -94,8 +94,26 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 **M3 is delivered in steps, eval first:** (1) multi-page eval set and `answer@k` - *done*; (2) context
 per hit (neighbours, section) - *done*; (3) following links between pages - *done*; (4) incoming links and
-the document/section hierarchy as ranking signals - *measured, not shipped* (see below); next: the optional
-LLM entity extractor, which has to beat these baselines on the multi-page set.
+the document/section hierarchy as ranking signals - *measured, not shipped* (see below); (5) an LLM entity
+extractor - *prototyped and measured, deferred* (see below). M3 closes with context and link-following.
+
+Notes from M3 (5), entities:
+
+- **Prototype, not a module:** Haiku 5.5 extracted up to 15 canonical entities per chunk (commands, flags,
+  files, settings, named concepts) for all 821 chunks of the uv docs (368k input / 97k output tokens). At
+  search time the top 10 candidates' entities, weighted by IDF, ranked the chunks of *other* pages that
+  share them, as one more RRF list at 0.25 (the links weight, reused, not tuned). The control was the same
+  list built from backticked identifiers in the text, which needs no LLM.
+- **Neither moved ranking.** HYBRID nDCG@10 with the LLM entities: -0.003 [-0.009, +0.002] single-page,
+  -0.000 [-0.010, +0.012] multi-page; with links on as well, -0.003 and +0.003 [-0.006, +0.014]. The
+  backtick control was within 0.003 of it everywhere (-0.002 to -0.005, CIs across 0); answer@10 did not
+  change. The list does contribute (it brings pages such as the features overview into a top 10), but the
+  pages that share a candidate's entities are mostly already found by BM25 and vectors, which match those
+  same names.
+- **Deferred:** the plugin (SPI, index fields, extraction cache, CLI) would be substantial work with no
+  measured gain on this corpus. Entities may still pay off where text matching cannot connect pages
+  (aliases, entities across languages, tables), and for corpus-level questions, which these sets do not
+  ask; a set with such questions would come first.
 
 Notes from M3 (4), two graph signals that did not earn a place:
 
