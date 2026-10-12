@@ -117,16 +117,20 @@ Notes from M3 (5), entities:
 
   LLM entities against the control, same condition: single-page -0.001 [-0.002, +0.000] (0 / 1) and
   -0.001 [-0.002, +0.000] with links (1 / 2); multi-page +0.005 [-0.005, +0.018] (3 / 3) and +0.005
-  [+0.000, +0.015] with links (1 / 0). The LLM buys at most half a point of nDCG@10 over regex-found
-  identifiers, on one set, and neither beats the search without the list. answer@10 did not change. The
+  [+0.000, +0.015] with links (1 / 0). On the multi-page set the LLM's entities are about half a point of
+  nDCG@10 better than regex-found identifiers (up to 1.8 points within the CIs); on the single-page set
+  they are no better. Neither beats the search without the list. answer@10 did not change. The
   list does contribute (it brings pages such as the features overview into a top 10), but the pages that
   share a candidate's entities are mostly already found by BM25 and vectors, which match those same
   names. The sets are small and self-labelled, on one corpus.
 - **To reproduce:** the prompt asked for "the specific things [the passage] is about or refers to, such as
   tools, commands, command-line flags, files, environment variables, settings, packages, standards and
   named concepts", by canonical name, at most 15, as a JSON array; entities were lowercased except
-  all-caps names. The control took inline code spans of up to 40 characters outside fenced blocks. The
-  search side is the M3 (4) parent-evidence code with entities in place of sections.
+  all-caps names. The control took inline code spans of up to 40 characters outside fenced blocks. At search
+  time (prototype code, not in the repository): each entity of the top 10 fused candidates got the weight
+  log(chunks / chunks containing it), summed over the candidates that have it; every chunk of another page
+  scored the sum of the weights of the entities it shares; the 50 best formed the list, fused at 0.25
+  after the other lists (and after the links list, when on).
 - **Deferred:** the plugin (SPI, index fields, extraction cache, CLI) would be substantial work with no
   measured gain on this corpus. Entities may still pay off where text matching cannot connect pages
   (aliases, entities across languages, tables), and for corpus-level questions, which these sets do not
