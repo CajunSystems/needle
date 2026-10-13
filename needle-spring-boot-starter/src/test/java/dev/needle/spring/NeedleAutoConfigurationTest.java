@@ -87,6 +87,58 @@ class NeedleAutoConfigurationTest {
     }
 
     @Test
+    void twoSourcesWithTheSameRelativePathAreRefusedRatherThanOneOverwritingTheOther() throws Exception {
+        Path docs = Files.createDirectories(dir.resolve("docs"));
+        Path guides = Files.createDirectories(dir.resolve("guides"));
+        Files.writeString(docs.resolve("README.md"), "docs readme");
+        Files.writeString(guides.resolve("README.md"), "guides readme");
+        runner().withPropertyValues("needle.embedder=none", "needle.sources=" + docs + "," + guides).run(context ->
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> context.getBean("needleSources", ApplicationRunner.class).run(null))
+                        .hasMessageContaining("both contain README.md")
+                        .hasMessageContaining("common parent directory"));
+    }
+
+    /** An embedder that records being closed, standing in for one that holds a native session. */
+    static final class ClosableEmbedder implements Embedder, AutoCloseable {
+        private final HashingEmbedder vectors = new HashingEmbedder();
+        boolean closed;
+
+        @Override
+        public int dimensions() {
+            return vectors.dimensions();
+        }
+
+        @Override
+        public float[] embedQuery(String text) {
+            return vectors.embedQuery(text);
+        }
+
+        @Override
+        public List<float[]> embedDocuments(List<String> texts) {
+            return vectors.embedDocuments(texts);
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+
+    @Test
+    void anEmbedderBuiltBeforeTheRerankerFailsIsClosed() {
+        ClosableEmbedder embedder = new ClosableEmbedder();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> ConfiguredComponents.build(() -> embedder, () -> {
+            throw new IllegalStateException("no such reranker model");
+        })).hasMessage("no such reranker model");
+        assertThat(embedder.closed).isTrue();
+
+        ClosableEmbedder kept = new ClosableEmbedder();
+        assertThat(ConfiguredComponents.build(() -> kept, () -> null).embedder()).isSameAs(kept);
+        assertThat(kept.closed).isFalse();
+    }
+
+    @Test
     void anAgentPolicyBeanAddsDeepSearch() {
         AgentPolicy policy = (q, passages, round, last) -> new AgentPolicy.Decision(true, List.of(), List.of());
         runner().withPropertyValues("needle.embedder=none").withBean(AgentPolicy.class, () -> policy)

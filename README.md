@@ -503,7 +503,8 @@ properties:
 ```yaml
 needle:
   index-dir: ./needle-index
-  sources: [./docs]          # indexed at startup, updated by path on every start
+  sources: [./docs]          # indexed at startup, updated by path on every start (ids are paths
+                             # within a source; two sources with the same path are refused)
   embedder: auto             # onnx when needle-onnx is present, else keyword search; or none, openai, hashing
   reranker: none             # or onnx
 ```

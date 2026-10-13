@@ -49,8 +49,9 @@ public class NeedleAutoConfiguration {
             ObjectProvider<Reranker> reranker, ApplicationContext context) {
         // Built only where the application has no bean of its own, so nothing is loaded for nothing.
         ClassLoader loader = context.getClassLoader();
-        return new ConfiguredComponents(embedder.getIfAvailable() == null ? OptionalModules.embedder(p, loader) : null,
-                reranker.getIfAvailable() == null ? OptionalModules.reranker(p, loader) : null);
+        return ConfiguredComponents.build(
+                () -> embedder.getIfAvailable() == null ? OptionalModules.embedder(p, loader) : null,
+                () -> reranker.getIfAvailable() == null ? OptionalModules.reranker(p, loader) : null);
     }
 
     @Bean
@@ -94,6 +95,9 @@ public class NeedleAutoConfiguration {
                 throw new IllegalStateException("needle.sources needs a writable index; remove needle.read-only "
                         + "or index the sources elsewhere");
             }
+            // Ids are paths relative to each source, so two sources can name different files alike
+            // (README.md); indexing both would silently keep only the last.
+            java.util.Map<String, Path> owner = new java.util.HashMap<>();
             for (Path source : p.getSources()) {
                 if (!Files.exists(source)) {
                     throw new IllegalStateException("needle.sources: no such path: " + source.toAbsolutePath());
@@ -105,7 +109,14 @@ public class NeedleAutoConfiguration {
                     Iterator<Document> it = docs.iterator();
                     List<Document> batch = new ArrayList<>(BATCH_DOCS);
                     while (it.hasNext()) {
-                        batch.add(it.next());
+                        Document doc = it.next();
+                        Path first = owner.putIfAbsent(doc.id(), source);
+                        if (first != null && !first.equals(source)) {
+                            throw new IllegalStateException("needle.sources: " + first + " and " + source
+                                    + " both contain " + doc.id() + ", and documents are identified by their path "
+                                    + "within a source; list their common parent directory as one source instead");
+                        }
+                        batch.add(doc);
                         count++;
                         if (batch.size() == BATCH_DOCS) {
                             needle.indexAll(batch);
