@@ -94,9 +94,26 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 
 ### Milestone status
 
-**M5 is delivered for developers first:** (1) an HTTP API, `needle serve` - *done*; next: (2) a Python
-client that talks to it (and can start a local server), (3) a Spring Boot starter. OCR (Docling and similar)
-comes after.
+**M5 is delivered for developers first:** (1) an HTTP API, `needle serve` - *done*; (2) a Python client
+that talks to it and can start a local server - *done*; next: (3) a Spring Boot starter. OCR (Docling and
+similar) comes after.
+
+Notes from M5 (2):
+
+- **A thin client over the HTTP API,** `clients/python` (`needle-search`, Python 3.9+, `httpx` only): typed,
+  frozen results (`Hit.content` is the context when asked for, else the chunk), sync and asyncio clients
+  with the same methods, and only the arguments the caller sets are sent, so the server's documented
+  defaults apply. Not on PyPI: publishing waits for a decision on the name and the account.
+- **`Needle.local(index)` starts `needle serve` on a free port** from the jar (`jar=` or `NEEDLE_JAR`) and
+  stops it with SIGTERM when the client closes, so the index lock is released. It waits for the server's
+  "serving ... on" line; a server that fails to start raises with its own last message ("No index at
+  ..."), and a missing jar or `java` says what to install.
+- **Errors are `NeedleError`** with the HTTP status (`None` when unreachable) and the server's message; an
+  unreachable server's message says how to start one.
+- **Tested** with an in-process transport (no Java) and against the real jar, which CI builds, on Python
+  3.9 and 3.13: search, read, health, writes, a read-only server refusing a write, a failed start, and the
+  index lock released after close. Not a quality change, not measured.
+
 
 Notes from M5 (1):
 

@@ -45,6 +45,9 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
   Java SDK; `SearchTools` holds the tool logic without the protocol.
 - `needle-server`: `NeedleHttpServer` (JSON over HTTP on the JDK server, `docs/api.md`); `Api` holds the
   operations without HTTP.
+- `clients/python`: `needle-search`, the Python client for the HTTP API (`httpx`; `Needle.local` starts
+  `needle serve` from the jar). Tests: `pytest clients/python`, with `NEEDLE_JAR` set for the integration
+  tests.
 - `needle-eval`: metrics (`recall`, `ndcg`, `mrr`, `answer@k`, `chars@k`), `Evaluator`, `EvalQuery`.
 - `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`; `mcp` and `serve` serve an index.
 
@@ -109,6 +112,7 @@ Optional capabilities with heavy or networked dependencies live in their own mod
 
 - `.github/workflows/build.yml`: `./mvnw verify` on Linux x64 (pinned and current ONNX Runtime) and
   macOS arm64, with the model-backed tests.
+- The `python` job in `build.yml` builds the jar and runs the Python client's tests on Python 3.9 and 3.13.
 - `.github/workflows/claude-code-review.yml`: an automatic review on every PR, against this file. Its
   summary comment ends with `<!-- needle-claude-review -->`, and the job fails when no such comment is
   posted, so a skipped review shows red. The action only runs when the workflow file matches `main`, so
