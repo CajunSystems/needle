@@ -60,7 +60,7 @@ class NeedleAutoConfigurationTest {
 
     @Test
     void anEmbedderBeanOfTheApplicationIsUsedInsteadOfTheProperties() {
-        runner().withPropertyValues("needle.embedder=onnx")   // would load a model, if it were used
+        runner()   // embedder=auto with needle-onnx present: would load a model, if anything were built
                 .withBean(Embedder.class, HashingEmbedder::new).run(context -> {
                     assertThat(context.getBean(ConfiguredComponents.class).embedder()).isNull();
                     assertThat(context.getBean(Needle.class).semanticSearchAvailable()).isTrue();
@@ -157,6 +157,32 @@ class NeedleAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(ConfiguredComponents.class);
                 });
+    }
+
+    @Test
+    void settingsThatWouldHaveNoEffectAreRefused() {
+        assertFailsWith(runner().withClassLoader(new FilteredClassLoader("dev.needle.onnx"))
+                .withPropertyValues("needle.onnx.model=bge-small-en-v1.5"),
+                "needle.onnx.model has no effect: needle.embedder=auto uses ONNX only when dev.needle:needle-onnx");
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none", "needle.onnx.model=x"),
+                "needle.onnx.model has no effect: needle.embedder is none");
+        assertFailsWith(runner().withPropertyValues("needle.onnx.model=x").withBean(Embedder.class, HashingEmbedder::new),
+                "needle.onnx.model has no effect: the application defines its own Embedder bean");
+        assertFailsWith(runner().withPropertyValues("needle.embedder=onnx").withBean(Embedder.class, HashingEmbedder::new),
+                "needle.embedder has no effect: the application defines its own Embedder bean");
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none", "needle.onnx.reranker-model=x"),
+                "needle.onnx.reranker-model has no effect: set needle.reranker=onnx");
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none", "needle.openai.dimensions=256"),
+                "needle.openai.* has no effect: set needle.embedder=openai");
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none", "needle.rerank-depth=20"),
+                "needle.rerank-depth has no effect without a reranker");
+    }
+
+    private static void assertFailsWith(ApplicationContextRunner runner, String message) {
+        runner.run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause().hasMessageContaining(message);
+        });
     }
 
     @Test

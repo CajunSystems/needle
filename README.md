@@ -525,7 +525,8 @@ Your own `Embedder`, `Reranker`, `Chunker` or `QueryRewriter` bean replaces the 
 `AgentPolicy` bean (e.g. `AnthropicAgentPolicy`) adds a `DeepSearch` bean. With `spring-boot-health` on
 the classpath there is a `needle` health indicator (documents, chunks, semantic). A setting that needs a
 module you have not added (`needle.embedder=onnx` without `needle-onnx`) fails at startup with the
-dependency to add. IDE completion covers every `needle.*` property. Not on Maven Central yet: `./mvnw
+dependency to add, and so does a setting that would have no effect (`needle.onnx.model` when ONNX is not
+used, `needle.openai.*` without `embedder: openai`, `needle.embedder` next to your own `Embedder` bean). IDE completion covers every `needle.*` property. Not on Maven Central yet: `./mvnw
 install` puts it in your local repository.
 
 ## MCP server (for agents)

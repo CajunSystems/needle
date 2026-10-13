@@ -50,6 +50,8 @@ public class NeedleAutoConfiguration {
             ObjectProvider<Reranker> reranker, ApplicationContext context) {
         // Built only where the application has no bean of its own, so nothing is loaded for nothing.
         ClassLoader loader = context.getClassLoader();
+        OptionalModules.refuseIneffective(p, loader, embedder.getIfAvailable() == null,
+                reranker.getIfAvailable() == null);
         return ConfiguredComponents.build(
                 () -> embedder.getIfAvailable() == null ? OptionalModules.embedder(p, loader) : null,
                 () -> reranker.getIfAvailable() == null ? OptionalModules.reranker(p, loader) : null);
@@ -71,6 +73,9 @@ public class NeedleAutoConfiguration {
         Reranker r = reranker.getIfAvailable(configured::reranker);
         if (r != null) {
             b.reranker(r).rerankDepth(p.getRerankDepth());
+        } else if (p.getRerankDepth() != new NeedleProperties().getRerankDepth()) {
+            throw new IllegalStateException("needle.rerank-depth has no effect without a reranker "
+                    + "(needle.reranker=onnx, or a Reranker bean)");
         }
         if (!p.isReadOnly() && p.getIndexDir().getParent() != null) {
             Files.createDirectories(p.getIndexDir().getParent());

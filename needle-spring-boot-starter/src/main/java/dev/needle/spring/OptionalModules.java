@@ -48,6 +48,46 @@ final class OptionalModules {
         };
     }
 
+    /**
+     * Refuses settings that would have no effect, so a typo or a missing module is noticed rather than the
+     * application quietly running some other way (keyword search instead of the model it names).
+     *
+     * @param embedderFromProperties whether the embedder is built from these properties (no application bean)
+     * @param rerankerFromProperties whether the reranker is
+     */
+    static void refuseIneffective(NeedleProperties p, ClassLoader loader, boolean embedderFromProperties,
+            boolean rerankerFromProperties) {
+        if (!embedderFromProperties && p.getEmbedder() != NeedleProperties.EmbedderKind.AUTO) {
+            throw new IllegalStateException("needle.embedder has no effect: the application defines its own "
+                    + "Embedder bean");
+        }
+        if (!rerankerFromProperties && p.getReranker() != NeedleProperties.RerankerKind.NONE) {
+            throw new IllegalStateException("needle.reranker has no effect: the application defines its own "
+                    + "Reranker bean");
+        }
+        NeedleProperties.EmbedderKind kind = resolvedEmbedder(p, loader);
+        if (p.getOnnx().getModel() != null && (!embedderFromProperties || kind != NeedleProperties.EmbedderKind.ONNX)) {
+            throw new IllegalStateException("needle.onnx.model has no effect: " + (!embedderFromProperties
+                    ? "the application defines its own Embedder bean"
+                    : p.getEmbedder() == NeedleProperties.EmbedderKind.AUTO
+                            ? "needle.embedder=auto uses ONNX only when dev.needle:needle-onnx is on the classpath"
+                            : "needle.embedder is " + kind.name().toLowerCase(java.util.Locale.ROOT)));
+        }
+        if (p.getOnnx().getRerankerModel() != null
+                && (!rerankerFromProperties || p.getReranker() != NeedleProperties.RerankerKind.ONNX)) {
+            throw new IllegalStateException("needle.onnx.reranker-model has no effect: " + (!rerankerFromProperties
+                    ? "the application defines its own Reranker bean" : "set needle.reranker=onnx"));
+        }
+        NeedleProperties.OpenAi o = p.getOpenai();
+        NeedleProperties.OpenAi defaults = new NeedleProperties.OpenAi();
+        boolean openAiSet = o.getApiKey() != null || o.getDimensions() != null || !o.getUrl().equals(defaults.getUrl())
+                || !o.getModel().equals(defaults.getModel());
+        if (openAiSet && (!embedderFromProperties || kind != NeedleProperties.EmbedderKind.OPENAI)) {
+            throw new IllegalStateException("needle.openai.* has no effect: " + (!embedderFromProperties
+                    ? "the application defines its own Embedder bean" : "set needle.embedder=openai"));
+        }
+    }
+
     /** AUTO resolved against the classpath. */
     static NeedleProperties.EmbedderKind resolvedEmbedder(NeedleProperties p, ClassLoader loader) {
         if (p.getEmbedder() != NeedleProperties.EmbedderKind.AUTO) {
