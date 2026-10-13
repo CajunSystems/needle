@@ -139,6 +139,27 @@ class NeedleAutoConfigurationTest {
     }
 
     @Test
+    void openAiDefaultsToVectorsTheIndexTakes() {
+        // An address nothing listens on: the vector size must be known without asking the API.
+        runner().withPropertyValues("needle.embedder=openai", "needle.openai.url=http://127.0.0.1:1/v1",
+                "needle.openai.api-key=k").run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(ConfiguredComponents.class).embedder().dimensions()).isEqualTo(1024);
+                    assertThat(context.getBean(Needle.class).semanticSearchAvailable()).isTrue();
+                });
+    }
+
+    @Test
+    void anApplicationNeedleBeanMeansNothingIsBuiltFromProperties() {
+        runner().withPropertyValues("needle.embedder=onnx")   // would load a model, if anything were built
+                .withBean(Needle.class, () -> Needle.builder().build())
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(ConfiguredComponents.class);
+                });
+    }
+
+    @Test
     void anAgentPolicyBeanAddsDeepSearch() {
         AgentPolicy policy = (q, passages, round, last) -> new AgentPolicy.Decision(true, List.of(), List.of());
         runner().withPropertyValues("needle.embedder=none").withBean(AgentPolicy.class, () -> policy)

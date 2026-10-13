@@ -82,7 +82,7 @@ public class NeedleProperties {
         private String model = "text-embedding-3-small";
         /** API key; leave unset to read OPENAI_API_KEY. */
         private String apiKey;
-        /** Shorter vectors, for models that support it. */
+        /** Vector size; text-embedding-3 models default to 1024, the most the index takes. */
         private Integer dimensions;
 
         public String getUrl() {

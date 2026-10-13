@@ -44,7 +44,8 @@ public class NeedleAutoConfiguration {
     private static final int BATCH_DOCS = 64;
 
     @Bean
-    @ConditionalOnMissingBean
+    // Only for the starter's own Needle: an application that defines its Needle needs none of this built.
+    @ConditionalOnMissingBean({ConfiguredComponents.class, Needle.class})
     ConfiguredComponents needleConfiguredComponents(NeedleProperties p, ObjectProvider<Embedder> embedder,
             ObjectProvider<Reranker> reranker, ApplicationContext context) {
         // Built only where the application has no bean of its own, so nothing is loaded for nothing.

@@ -94,6 +94,10 @@ final class OptionalModules {
                     .baseUrl(o.getUrl()).model(o.getModel()).apiKey(key);
             if (o.getDimensions() != null) {
                 b.dimensions(o.getDimensions());
+            } else if (o.getModel().startsWith("text-embedding-3")) {
+                // As the CLI does: these models can shorten their vectors, and their full size (1536, 3072) is
+                // more than the index takes.
+                b.dimensions(dev.needle.core.index.LuceneIndex.MAX_VECTOR_DIMENSIONS);
             }
             return b.build();
         }
