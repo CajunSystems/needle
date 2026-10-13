@@ -482,6 +482,54 @@ with Needle.local("./my-index") as needle:
 Typed results, sync and asyncio clients, and the server's error messages as `NeedleError`. See
 [clients/python/README.md](clients/python/README.md). Not on PyPI yet.
 
+## Spring Boot
+
+`needle-spring-boot-starter` (Spring Boot 4) gives an application a `Needle` bean from `needle.*`
+properties:
+
+```xml
+<dependency>
+  <groupId>dev.needle</groupId>
+  <artifactId>needle-spring-boot-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+<dependency>                                   <!-- optional: semantic search in-process -->
+  <groupId>dev.needle</groupId>
+  <artifactId>needle-onnx</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+```yaml
+needle:
+  index-dir: ./needle-index
+  sources: [./docs]          # indexed at startup, updated by path on every start (ids are paths
+                             # within a source; overlapping sources, or two with the same path, are refused)
+  embedder: auto             # onnx when needle-onnx is present, else keyword search; or none, openai, hashing
+  reranker: none             # or onnx
+```
+
+```java
+@Service
+class Docs {
+    private final Needle needle;
+    Docs(Needle needle) { this.needle = needle; }
+
+    List<Hit> find(String question) {
+        return needle.search(SearchRequest.of(question).withTopK(5)).hits();
+    }
+}
+```
+
+Your own `Embedder`, `Reranker`, `Chunker` or `QueryRewriter` bean replaces the configured one, and an
+`AgentPolicy` bean (e.g. `AnthropicAgentPolicy`) adds a `DeepSearch` bean. With `spring-boot-health` on
+the classpath there is a `needle` health indicator (documents, chunks, semantic). A setting that needs a
+module you have not added (`needle.embedder=onnx` without `needle-onnx`) fails at startup with the
+dependency to add, and so does a setting that would have no effect (`needle.onnx.model` when ONNX is not
+used, `needle.openai.*` without `embedder: openai`, `needle.embedder` next to your own `Embedder` bean,
+`needle.index-dir` and the like next to your own `Needle` bean). IDE completion covers every `needle.*` property. Not on Maven Central yet: `./mvnw
+install` puts it in your local repository.
+
 ## MCP server (for agents)
 
 `needle mcp` serves an index to MCP clients (Claude Code, Claude Desktop, other agents) over stdio, with
@@ -544,7 +592,8 @@ A handful of queries is a smoke test; tens to hundreds of realistic queries are 
 reranker) · `needle-onnx` (in-process ONNX embedding and reranking; optional, and the only module with a
 native dependency) · `needle-tika` (PDF and Office parsing; optional, large) · `needle-anthropic` (query
 rewriting and deep-search judgements with Claude; optional, needs an API key) · `needle-mcp` (MCP server
-over stdio; optional) · `needle-server` (JSON over HTTP, JDK server; optional) · `needle-eval` (metrics and evaluator) · `needle-cli`.
+over stdio; optional) · `needle-server` (JSON over HTTP, JDK server; optional) · `needle-spring-boot-starter`
+(Spring Boot 4 auto-configuration; optional) · `needle-eval` (metrics and evaluator) · `needle-cli`.
 
 ## Limits
 

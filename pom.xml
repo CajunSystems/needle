@@ -21,6 +21,7 @@
     <module>needle-anthropic</module>
     <module>needle-mcp</module>
     <module>needle-server</module>
+    <module>needle-spring-boot-starter</module>
     <module>needle-eval</module>
     <module>needle-cli</module>
   </modules>
@@ -45,6 +46,9 @@
     <onnxruntime.version>1.23.0</onnxruntime.version>
     <anthropic.version>2.64.0</anthropic.version>
     <mcp.version>2.0.1</mcp.version>
+    <!-- Only the starter uses it; pinned per artifact rather than importing Boot's BOM, which would also move
+         the versions every other module resolves. -->
+    <spring-boot.version>4.1.1</spring-boot.version>
     <junit.version>5.13.4</junit.version>
   </properties>
 
@@ -127,6 +131,21 @@
         <groupId>dev.needle</groupId>
         <artifactId>needle-server</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-autoconfigure</artifactId>
+        <version>${spring-boot.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-health</artifactId>
+        <version>${spring-boot.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-test</artifactId>
+        <version>${spring-boot.version}</version>
       </dependency>
       <dependency>
         <groupId>io.modelcontextprotocol.sdk</groupId>

@@ -1,7 +1,7 @@
 # Needle: a pluggable hybrid search toolkit
 
-**Status:** M1 to M4 implemented, M5 in progress (see [Milestone status](#milestone-status)). Everything
-after the M5 steps marked done is a proposal.
+**Status:** M1 to M4 implemented; M5's developer-experience steps (HTTP API, Python client, Spring Boot
+starter) are done (see [Milestone status](#milestone-status)). Everything else is a proposal.
 
 ## 1. Goal
 
@@ -95,8 +95,28 @@ Pipelines are configured in code (`Needle.builder()`); a `needle.yaml` declarati
 ### Milestone status
 
 **M5 is delivered for developers first:** (1) an HTTP API, `needle serve` - *done*; (2) a Python client
-that talks to it and can start a local server - *done*; next: (3) a Spring Boot starter. OCR (Docling and
+that talks to it and can start a local server - *done*; (3) a Spring Boot starter - *done*. OCR (Docling and
 similar) comes after.
+
+Notes from M5 (3):
+
+- **Spring Boot 4.1.1, the latest stable line**, pinned per artifact in the starter rather than by importing
+  Boot's BOM, which would also move the versions the other modules resolve. One module (auto-configuration
+  and starter together), as there is nothing else to separate.
+- **Properties for the common case, beans for the rest:** `needle.*` covers the index, embedder, chunker,
+  reranker and directories to index at startup; an application's own `Embedder`, `Reranker`, `Chunker`
+  or `QueryRewriter` bean replaces the configured one (and nothing is built for what it replaces), and an
+  `AgentPolicy` bean adds `DeepSearch`.
+- **Optional modules stay optional:** `needle-onnx`, `needle-embed`, `needle-tika` and `spring-boot-health`
+  are optional dependencies, reached only when present (checked on the application's class loader).
+  `embedder=auto` is ONNX when `needle-onnx` is there and keyword search otherwise; asking for a module that
+  is absent fails at startup with the dependency to add.
+- **Lifecycle:** the `Needle` bean and the components built from properties are closed with the context
+  (index lock, ONNX sessions); `needle.sources` with a read-only index, or a missing source, fails rather
+  than doing nothing.
+- **Not a quality change, not measured.** Tested with `ApplicationContextRunner` (beans, overrides, absent
+  modules, health, sources, lock release) and a real `SpringApplication` that finds the auto-configuration
+  through `AutoConfiguration.imports` and indexes its sources before it is ready.
 
 Notes from M5 (2):
 
