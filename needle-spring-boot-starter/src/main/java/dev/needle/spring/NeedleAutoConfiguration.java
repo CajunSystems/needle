@@ -101,13 +101,26 @@ public class NeedleAutoConfiguration {
                 throw new IllegalStateException("needle.sources needs a writable index; remove needle.read-only "
                         + "or index the sources elsewhere");
             }
-            // Ids are paths relative to each source, so two sources can name different files alike
-            // (README.md); indexing both would silently keep only the last.
-            java.util.Map<String, Path> owner = new java.util.HashMap<>();
+            // A source inside another would index its files twice, under two ids; refused before anything is indexed.
+            List<Path> resolved = new ArrayList<>();
             for (Path source : p.getSources()) {
                 if (!Files.exists(source)) {
                     throw new IllegalStateException("needle.sources: no such path: " + source.toAbsolutePath());
                 }
+                Path real = source.toRealPath();
+                for (Path other : resolved) {
+                    if (real.startsWith(other) || other.startsWith(real)) {
+                        throw new IllegalStateException("needle.sources: " + other + " and " + real
+                                + (real.equals(other) ? " are the same directory" : " overlap (one is inside the other)")
+                                + ", so their files would be indexed twice; list each directory once");
+                    }
+                }
+                resolved.add(real);
+            }
+            // Ids are paths relative to each source, so two sources can name different files alike
+            // (README.md); indexing both would silently keep only the last.
+            java.util.Map<String, Path> owner = new java.util.HashMap<>();
+            for (Path source : p.getSources()) {
                 int count = 0;
                 try (Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
                         OptionalModules.parsers(context.getClassLoader()), (file, reason) -> log.warn("needle: skipped (" + reason + "): " + file))

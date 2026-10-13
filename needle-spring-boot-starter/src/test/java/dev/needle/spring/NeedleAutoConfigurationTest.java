@@ -126,6 +126,21 @@ class NeedleAutoConfigurationTest {
     }
 
     @Test
+    void nestedOrRepeatedSourcesAreRefusedBeforeAnythingIsIndexed() throws Exception {
+        Path docs = Files.createDirectories(dir.resolve("docs"));
+        Path api = Files.createDirectories(docs.resolve("api"));
+        Files.writeString(api.resolve("auth.md"), "tokens");
+        for (String sources : List.of(docs + "," + api, api + "," + docs, docs + "," + docs)) {
+            runner().withPropertyValues("needle.embedder=none", "needle.sources=" + sources).run(context -> {
+                org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> context.getBean("needleSources", ApplicationRunner.class).run(null))
+                        .hasMessageContaining("would be indexed twice");
+                assertThat(context.getBean(Needle.class).documentIds()).isEmpty();
+            });
+        }
+    }
+
+    @Test
     void anEmbedderBuiltBeforeTheRerankerFailsIsClosed() {
         ClosableEmbedder embedder = new ClosableEmbedder();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> ConfiguredComponents.build(() -> embedder, () -> {
