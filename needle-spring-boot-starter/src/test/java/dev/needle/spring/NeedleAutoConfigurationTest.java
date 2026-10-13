@@ -1,0 +1,118 @@
+package dev.needle.spring;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.needle.api.model.Document;
+import dev.needle.api.model.SearchMode;
+import dev.needle.api.model.SearchRequest;
+import dev.needle.api.spi.AgentPolicy;
+import dev.needle.api.spi.Embedder;
+import dev.needle.core.Needle;
+import dev.needle.core.agent.DeepSearch;
+import dev.needle.embed.HashingEmbedder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.Status;
+import org.springframework.boot.test.context.FilteredClassLoader;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+class NeedleAutoConfigurationTest {
+
+    @TempDir
+    Path dir;
+
+    private ApplicationContextRunner runner() {
+        return new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(NeedleAutoConfiguration.class))
+                .withPropertyValues("needle.index-dir=" + dir.resolve("index"));
+    }
+
+    @Test
+    void aNeedleBeanIndexesAndSearches() {
+        runner().withPropertyValues("needle.embedder=none").run(context -> {
+            Needle needle = context.getBean(Needle.class);
+            needle.index(new Document("a.md", "# Cache\n\nClean it with cache clean."));
+            assertThat(needle.search(SearchRequest.of("cache clean").withMode(SearchMode.LEXICAL)).hits())
+                    .extracting(h -> h.chunk().docId()).containsExactly("a.md");
+            assertThat(context).doesNotHaveBean(DeepSearch.class);
+        });
+    }
+
+    @Test
+    void autoUsesKeywordSearchWithoutNeedleOnnxAndOnnxSaysWhatToAdd() {
+        runner().withClassLoader(new FilteredClassLoader("dev.needle.onnx")).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(Needle.class).semanticSearchAvailable()).isFalse();
+        });
+        runner().withClassLoader(new FilteredClassLoader("dev.needle.onnx"))
+                .withPropertyValues("needle.embedder=onnx").run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).rootCause()
+                            .hasMessageContaining("needle.embedder=onnx needs dev.needle:needle-onnx");
+                });
+    }
+
+    @Test
+    void anEmbedderBeanOfTheApplicationIsUsedInsteadOfTheProperties() {
+        runner().withPropertyValues("needle.embedder=onnx")   // would load a model, if it were used
+                .withBean(Embedder.class, HashingEmbedder::new).run(context -> {
+                    assertThat(context.getBean(ConfiguredComponents.class).embedder()).isNull();
+                    assertThat(context.getBean(Needle.class).semanticSearchAvailable()).isTrue();
+                });
+    }
+
+    @Test
+    void sourcesAreIndexedAtStartupAndReadOnlyRefusesThem() throws Exception {
+        Path docs = Files.createDirectories(dir.resolve("docs"));
+        Files.writeString(docs.resolve("install.md"), "# Install\n\nRun the installer script.");
+        runner().withPropertyValues("needle.embedder=none", "needle.sources=" + docs).run(context -> {
+            context.getBean("needleSources", ApplicationRunner.class).run(null);
+            assertThat(context.getBean(Needle.class).documentIds()).containsExactly("install.md");
+        });
+        runner().withPropertyValues("needle.embedder=none", "needle.sources=" + dir.resolve("missing")).run(context -> {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                    () -> context.getBean("needleSources", ApplicationRunner.class).run(null))
+                    .hasMessageContaining("no such path");
+        });
+        runner().withPropertyValues("needle.embedder=none", "needle.read-only=true", "needle.sources=" + docs)
+                .run(context -> org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> context.getBean("needleSources", ApplicationRunner.class).run(null))
+                        .hasMessageContaining("needle.sources needs a writable index"));
+    }
+
+    @Test
+    void anAgentPolicyBeanAddsDeepSearch() {
+        AgentPolicy policy = (q, passages, round, last) -> new AgentPolicy.Decision(true, List.of(), List.of());
+        runner().withPropertyValues("needle.embedder=none").withBean(AgentPolicy.class, () -> policy)
+                .run(context -> assertThat(context).hasSingleBean(DeepSearch.class));
+    }
+
+    @Test
+    void healthReportsTheIndexWhenSpringBootHealthIsPresent() {
+        runner().withPropertyValues("needle.embedder=none").run(context -> {
+            context.getBean(Needle.class).index(new Document("a.txt", "alpha"));
+            Health health = context.getBean(NeedleHealthIndicator.class).health(true);
+            assertThat(health.getStatus()).isEqualTo(Status.UP);
+            assertThat(health.getDetails()).containsEntry("documents", 1).containsEntry("semantic", false);
+        });
+        runner().withPropertyValues("needle.embedder=none")
+                .withClassLoader(new FilteredClassLoader("org.springframework.boot.health"))
+                .run(context -> assertThat(context).doesNotHaveBean(NeedleHealthIndicator.class));
+    }
+
+    @Test
+    void closingTheContextReleasesTheIndex() {
+        runner().withPropertyValues("needle.embedder=none")
+                .run(context -> context.getBean(Needle.class).index(new Document("a.txt", "alpha")));
+        // The write lock was released: the index opens for writing again.
+        try (Needle again = Needle.builder().indexDir(dir.resolve("index")).build()) {
+            assertThat(again.documentIds()).containsExactly("a.txt");
+        }
+    }
+}

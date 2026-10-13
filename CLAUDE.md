@@ -5,8 +5,8 @@ vectors on one embedded Lucene index, fused with Reciprocal Rank Fusion, with op
 rewriting, per-hit context, a deep (agentic) search and an MCP server. **M1** (useful core), **M2**
 (quality: rerankers, in-process ONNX embedder, eval harness, structure-aware chunking, Tika parsing, query
 rewriting), **M3** (graph: per-hit context, link-following) and **M4** (agent: `deep` and `auto` search, an
-MCP server) are done; **M5** (developer experience: HTTP API, Python client, Spring Boot starter) is in
-progress.
+MCP server) are done; **M5**'s developer-experience steps (HTTP API, Python client, Spring Boot starter) are
+done; OCR is next.
 `docs/PROPOSAL.md` holds the design, the milestone status and, in its "Notes from" sections, why each step
 was built the way it was. Read those before changing a step's behaviour.
 
@@ -45,6 +45,8 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
   Java SDK; `SearchTools` holds the tool logic without the protocol.
 - `needle-server`: `NeedleHttpServer` (JSON over HTTP on the JDK server, `docs/api.md`); `Api` holds the
   operations without HTTP.
+- `needle-spring-boot-starter`: `NeedleAutoConfiguration` (Spring Boot 4) from `NeedleProperties`
+  (`needle.*`); optional modules are reached only through `OptionalModules`.
 - `clients/python`: `needle-search`, the Python client for the HTTP API (`httpx`; `Needle.local` starts
   `needle serve` from the jar). Tests: `pytest clients/python`, with `NEEDLE_JAR` set for the integration
   tests.
@@ -52,7 +54,7 @@ The CLI jar is `needle-cli/target/needle.jar` after `./mvnw package`.
 - `needle-cli`: `index`, `query`, `eval` (picocli), shaded into `needle.jar`; `--deep` and `--auto` on `query` and `eval`; `mcp` and `serve` serve an index.
 
 Optional capabilities with heavy or networked dependencies live in their own module (`onnx`, `tika`,
-`anthropic`, `mcp`, `server`), so `needle-core` stays small.
+`anthropic`, `mcp`, `server`, `spring-boot-starter`), so `needle-core` stays small.
 
 ## Key invariants
 

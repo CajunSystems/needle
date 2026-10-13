@@ -1,0 +1,134 @@
+package dev.needle.spring;
+
+import dev.needle.api.model.Document;
+import dev.needle.api.spi.AgentPolicy;
+import dev.needle.api.spi.Chunker;
+import dev.needle.api.spi.Embedder;
+import dev.needle.api.spi.QueryRewriter;
+import dev.needle.api.spi.Reranker;
+import dev.needle.core.Needle;
+import dev.needle.core.agent.DeepSearch;
+import dev.needle.core.chunk.FormatAwareChunker;
+import dev.needle.core.chunk.MarkdownChunker;
+import dev.needle.core.chunk.RecursiveChunker;
+import dev.needle.ingest.FileSystemSource;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.stream.Stream;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * A {@link Needle} bean from {@code needle.*} properties. Any {@link Embedder}, {@link Reranker},
+ * {@link Chunker} or {@link QueryRewriter} bean of the application replaces the configured one; an
+ * {@link AgentPolicy} bean adds a {@link DeepSearch} bean.
+ */
+@AutoConfiguration
+@EnableConfigurationProperties(NeedleProperties.class)
+public class NeedleAutoConfiguration {
+
+    private static final Log log = LogFactory.getLog(NeedleAutoConfiguration.class);
+    private static final int BATCH_DOCS = 64;
+
+    @Bean
+    @ConditionalOnMissingBean
+    ConfiguredComponents needleConfiguredComponents(NeedleProperties p, ObjectProvider<Embedder> embedder,
+            ObjectProvider<Reranker> reranker, ApplicationContext context) {
+        // Built only where the application has no bean of its own, so nothing is loaded for nothing.
+        ClassLoader loader = context.getClassLoader();
+        return new ConfiguredComponents(embedder.getIfAvailable() == null ? OptionalModules.embedder(p, loader) : null,
+                reranker.getIfAvailable() == null ? OptionalModules.reranker(p, loader) : null);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    Needle needle(NeedleProperties p, ConfiguredComponents configured, ObjectProvider<Embedder> embedder,
+            ObjectProvider<Reranker> reranker, ObjectProvider<Chunker> chunker,
+            ObjectProvider<QueryRewriter> rewriter) throws Exception {
+        Needle.Builder b = Needle.builder().indexDir(p.getIndexDir()).readOnly(p.isReadOnly())
+                .embedder(embedder.getIfAvailable(configured::embedder))
+                .chunker(chunker.getIfAvailable(() -> switch (p.getChunker()) {
+                    case AUTO -> new FormatAwareChunker();
+                    case MARKDOWN -> new MarkdownChunker();
+                    case RECURSIVE -> new RecursiveChunker();
+                }))
+                .queryRewriter(rewriter.getIfAvailable());
+        Reranker r = reranker.getIfAvailable(configured::reranker);
+        if (r != null) {
+            b.reranker(r).rerankDepth(p.getRerankDepth());
+        }
+        if (!p.isReadOnly() && p.getIndexDir().getParent() != null) {
+            Files.createDirectories(p.getIndexDir().getParent());
+        }
+        return b.build();
+    }
+
+    @Bean
+    @ConditionalOnBean(AgentPolicy.class)
+    @ConditionalOnMissingBean
+    DeepSearch needleDeepSearch(Needle needle, AgentPolicy policy) {
+        return new DeepSearch(needle, policy, DeepSearch.Budget.DEFAULT);
+    }
+
+    /** Indexes {@code needle.sources} at startup, as {@code needle index} would (documents updated by path). */
+    @Bean
+    ApplicationRunner needleSources(NeedleProperties p, Needle needle, ApplicationContext context) {
+        return args -> {
+            if (p.getSources().isEmpty()) {
+                return;
+            }
+            if (p.isReadOnly()) {
+                throw new IllegalStateException("needle.sources needs a writable index; remove needle.read-only "
+                        + "or index the sources elsewhere");
+            }
+            for (Path source : p.getSources()) {
+                if (!Files.exists(source)) {
+                    throw new IllegalStateException("needle.sources: no such path: " + source.toAbsolutePath());
+                }
+                int count = 0;
+                try (Stream<Document> docs = new FileSystemSource(source, FileSystemSource.DEFAULT_EXTENSIONS,
+                        OptionalModules.parsers(context.getClassLoader()), (file, reason) -> log.warn("needle: skipped (" + reason + "): " + file))
+                        .documents()) {
+                    Iterator<Document> it = docs.iterator();
+                    List<Document> batch = new ArrayList<>(BATCH_DOCS);
+                    while (it.hasNext()) {
+                        batch.add(it.next());
+                        count++;
+                        if (batch.size() == BATCH_DOCS) {
+                            needle.indexAll(batch);
+                            batch.clear();
+                        }
+                    }
+                    if (!batch.isEmpty()) {
+                        needle.indexAll(batch);
+                    }
+                }
+                log.info("needle: indexed " + count + " documents from " + source);
+            }
+        };
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.health.contributor.HealthIndicator")
+    static class Health {
+
+        @Bean
+        @ConditionalOnMissingBean(name = "needleHealthIndicator")
+        NeedleHealthIndicator needleHealthIndicator(Needle needle) {
+            return new NeedleHealthIndicator(needle);
+        }
+    }
+}
