@@ -467,6 +467,21 @@ choose per request (`rerank`, `rewrite`, `depth`). Mistakes come back as `{"erro
 and a message that says what to change, including unknown fields. From Java: `NeedleHttpServer.builder(needle)
 .port(7700).start()` in `needle-server`.
 
+## Python client
+
+`clients/python` (`needle-search`) talks to `needle serve`, or starts one from the jar for you:
+
+```python
+from needle_search import Needle          # pip install ./clients/python; Java 21+ and NEEDLE_JAR for .local
+
+with Needle.local("./my-index") as needle:
+    for hit in needle.search("pin the python version", top_k=3, context="neighbours"):
+        print(hit.document, hit.content[:200])
+```
+
+Typed results, sync and asyncio clients, and the server's error messages as `NeedleError`. See
+[clients/python/README.md](clients/python/README.md). Not on PyPI yet.
+
 ## MCP server (for agents)
 
 `needle mcp` serves an index to MCP clients (Claude Code, Claude Desktop, other agents) over stdio, with

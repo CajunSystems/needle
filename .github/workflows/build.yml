@@ -79,3 +79,35 @@ jobs:
             --index "$work/index" --mode SEMANTIC --top 1 | tee "$work/out.txt"
           # The query shares no vocabulary with the document, so a lexical match cannot explain this.
           grep -q 'keys.md' "$work/out.txt"
+
+  python:
+    # The Python client against the real server: the jar is built here and the integration tests start
+    # `needle serve` from it. The oldest and newest Python the client supports.
+    name: python client (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Build the CLI jar
+        run: ./mvnw -B -q -pl needle-cli -am package -DskipTests
+
+      - name: Test the client
+        env:
+          NEEDLE_JAR: ${{ github.workspace }}/needle-cli/target/needle.jar
+        run: |
+          python -m pip install -q './clients/python[test]'
+          python -m pytest clients/python -q
