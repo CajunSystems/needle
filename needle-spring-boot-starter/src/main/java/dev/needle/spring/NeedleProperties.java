@@ -118,6 +118,25 @@ public class NeedleProperties {
         }
     }
 
+    /**
+     * The settings that only matter when the starter builds the {@code Needle} itself, among those changed from
+     * their defaults; {@code sources} is not one of them, as it works with any {@code Needle} bean.
+     */
+    java.util.List<String> changedBuildSettings() {
+        NeedleProperties d = new NeedleProperties();
+        java.util.List<String> changed = new java.util.ArrayList<>();
+        if (!indexDir.equals(d.indexDir)) changed.add("needle.index-dir");
+        if (readOnly != d.readOnly) changed.add("needle.read-only");
+        if (embedder != d.embedder) changed.add("needle.embedder");
+        if (chunker != d.chunker) changed.add("needle.chunker");
+        if (reranker != d.reranker) changed.add("needle.reranker");
+        if (rerankDepth != d.rerankDepth) changed.add("needle.rerank-depth");
+        if (onnx.model != null || onnx.rerankerModel != null) changed.add("needle.onnx.*");
+        if (openai.apiKey != null || openai.dimensions != null || !openai.url.equals(d.openai.url)
+                || !openai.model.equals(d.openai.model)) changed.add("needle.openai.*");
+        return changed;
+    }
+
     public Path getIndexDir() {
         return indexDir;
     }

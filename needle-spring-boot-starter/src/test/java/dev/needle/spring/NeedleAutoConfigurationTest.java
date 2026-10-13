@@ -166,12 +166,25 @@ class NeedleAutoConfigurationTest {
 
     @Test
     void anApplicationNeedleBeanMeansNothingIsBuiltFromProperties() {
-        runner().withPropertyValues("needle.embedder=onnx")   // would load a model, if anything were built
+        // embedder=auto with needle-onnx present would load a model, if anything were built.
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(NeedleAutoConfiguration.class))
                 .withBean(Needle.class, () -> Needle.builder().build())
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(ConfiguredComponents.class);
+                    assertThat(context).hasSingleBean(NeedleHealthIndicator.class);   // still about that Needle
                 });
+        // ... and settings that would only shape the Needle the starter builds are refused.
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none")
+                        .withBean(Needle.class, () -> Needle.builder().build()),
+                "needle.index-dir, needle.embedder has no effect: the application defines its own Needle bean");
+    }
+
+    @Test
+    void chunkerNextToAnApplicationChunkerBeanIsRefused() {
+        assertFailsWith(runner().withPropertyValues("needle.embedder=none", "needle.chunker=markdown")
+                        .withBean(dev.needle.api.spi.Chunker.class, dev.needle.core.chunk.RecursiveChunker::new),
+                "needle.chunker has no effect: the application defines its own Chunker bean");
     }
 
     @Test
@@ -196,7 +209,8 @@ class NeedleAutoConfigurationTest {
     private static void assertFailsWith(ApplicationContextRunner runner, String message) {
         runner.run(context -> {
             assertThat(context).hasFailed();
-            assertThat(context.getStartupFailure()).rootCause().hasMessageContaining(message);
+            assertThat(org.springframework.core.NestedExceptionUtils.getMostSpecificCause(context.getStartupFailure()))
+                    .hasMessageContaining(message);
         });
     }
 

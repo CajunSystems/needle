@@ -62,6 +62,9 @@ public class NeedleAutoConfiguration {
     Needle needle(NeedleProperties p, ConfiguredComponents configured, ObjectProvider<Embedder> embedder,
             ObjectProvider<Reranker> reranker, ObjectProvider<Chunker> chunker,
             ObjectProvider<QueryRewriter> rewriter) throws Exception {
+        if (chunker.getIfAvailable() != null && p.getChunker() != NeedleProperties.ChunkerKind.AUTO) {
+            throw new IllegalStateException("needle.chunker has no effect: the application defines its own Chunker bean");
+        }
         Needle.Builder b = Needle.builder().indexDir(p.getIndexDir()).readOnly(p.isReadOnly())
                 .embedder(embedder.getIfAvailable(configured::embedder))
                 .chunker(chunker.getIfAvailable(() -> switch (p.getChunker()) {
@@ -81,6 +84,24 @@ public class NeedleAutoConfiguration {
             Files.createDirectories(p.getIndexDir().getParent());
         }
         return b.build();
+    }
+
+    /**
+     * With the application's own {@code Needle} the starter builds nothing, so settings that only shape what it
+     * would build are refused rather than ignored.
+     */
+    @Bean
+    static org.springframework.beans.factory.SmartInitializingSingleton needleUnusedSettings(
+            org.springframework.beans.factory.ListableBeanFactory beans, ObjectProvider<NeedleProperties> props) {
+        return () -> {
+            if (beans.getBeanNamesForType(ConfiguredComponents.class).length == 0) {
+                List<String> changed = props.getObject().changedBuildSettings();
+                if (!changed.isEmpty()) {
+                    throw new IllegalStateException(String.join(", ", changed) + " has no effect: the application "
+                            + "defines its own Needle bean, which the starter does not build");
+                }
+            }
+        };
     }
 
     @Bean
