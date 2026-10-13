@@ -69,19 +69,20 @@ class Needle:
 
     @classmethod
     def local(cls, index: str, *, embedder: str = "onnx", writable: bool = False, jar: Optional[str] = None,
-              java: str = "java", args: Optional[List[str]] = None, startup_timeout: float = 120.0,
-              timeout: float = 60.0) -> "Needle":
+              java: str = "java", args: Optional[List[str]] = None, token: Optional[str] = None,
+              startup_timeout: float = 120.0, timeout: float = 60.0) -> "Needle":
         """Starts ``needle serve`` for ``index`` on a free local port and returns a client for it.
 
         Needs Java 21+ and the Needle jar: pass ``jar=`` or set ``NEEDLE_JAR``. ``embedder`` must be the one
         the index was built with. ``args`` are extra ``needle serve`` flags, e.g. ``["--reranker", "onnx"]``.
+        ``token`` requires it on the server and sends it from this client (``NEEDLE_TOKEN`` is not passed on).
         The server stops when the client is closed.
         """
         from ._local import LocalServer
 
         server = LocalServer.start(index, embedder=embedder, writable=writable, jar=jar, java=java,
-                                   args=args or [], startup_timeout=startup_timeout)
-        client = cls(server.url, timeout=timeout)
+                                   args=args or [], startup_timeout=startup_timeout, token=token)
+        client = cls(server.url, token=token, timeout=timeout)
         client._server = server
         return client
 

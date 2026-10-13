@@ -27,7 +27,8 @@ with Needle.local("./my-index") as needle:       # starts `needle serve` on a fr
 
 `Needle.local` needs Java 21+ and the jar (`./mvnw package` builds `needle-cli/target/needle.jar`). The
 `embedder` argument (default `"onnx"`) must be the one the index was built with; `args=["--reranker",
-"onnx"]` passes extra `needle serve` flags.
+"onnx"]` passes extra `needle serve` flags. The local server listens on loopback without a token unless you
+pass `token=`; `NEEDLE_TOKEN` in your environment is not passed on to it.
 
 Against a server you run yourself (`needle serve -i ./my-index --embedder onnx`):
 

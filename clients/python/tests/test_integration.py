@@ -52,6 +52,21 @@ def test_writes_on_a_writable_local_server(index):
                    check=True, capture_output=True)
 
 
+def test_a_token_in_the_environment_does_not_lock_the_client_out(index, monkeypatch):
+    monkeypatch.setenv("NEEDLE_TOKEN", "meant-for-another-server")
+    with Needle.local(str(index), embedder="none") as needle:
+        assert needle.health().documents == 2
+
+
+def test_a_token_argument_protects_the_server_and_is_sent(index):
+    with Needle.local(str(index), embedder="none", token="s3cret") as needle:
+        assert needle.health().documents == 2
+        with Needle(needle.url) as anonymous:
+            with pytest.raises(NeedleError) as e:
+                anonymous.health()
+        assert e.value.status == 401
+
+
 def test_a_server_that_cannot_start_reports_why(tmp_path):
     with pytest.raises(NeedleError) as e:
         Needle.local(str(tmp_path / "missing"), embedder="none")

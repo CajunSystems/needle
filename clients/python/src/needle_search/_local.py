@@ -24,7 +24,7 @@ class LocalServer:
 
     @classmethod
     def start(cls, index: str, *, embedder: str, writable: bool, jar: Optional[str], java: str,
-              args: List[str], startup_timeout: float) -> "LocalServer":
+              args: List[str], startup_timeout: float, token: Optional[str] = None) -> "LocalServer":
         jar = jar or os.environ.get("NEEDLE_JAR")
         if not jar:
             raise NeedleError("Needle.local needs the Needle jar: pass jar=... or set NEEDLE_JAR (build it with "
@@ -35,14 +35,21 @@ class LocalServer:
         if java_path is None:
             raise NeedleError(f"'{java}' was not found: Needle.local needs Java 21 or later on the PATH (or java=...)")
 
+        if any(a == "--token" or a.startswith("--token=") for a in args):
+            raise NeedleError("pass token=... to Needle.local rather than --token in args, so the client sends it too")
         cmd = [java_path, "-jar", jar, "serve", "-i", str(index), "--embedder", embedder, "--port", "0"]
         if writable:
             cmd.append("--writable")
+        if token:
+            cmd += ["--token", token]
         cmd += args
+        # The server would take NEEDLE_TOKEN from the environment (meant for some other server) and then
+        # refuse this client; its token is token=, or none, as it listens on loopback only.
+        env = {k: v for k, v in os.environ.items() if k != "NEEDLE_TOKEN"}
         # stdout is unused; the server reports on stderr, which is read until it names its address and then
         # drained in the background so the pipe never fills.
         process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                                   stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env)
         log: Deque[str] = collections.deque(maxlen=50)
         found: List[str] = []
         ready = threading.Event()
@@ -60,16 +67,23 @@ class LocalServer:
             ready.set()  # the process ended
 
         threading.Thread(target=read, name="needle-serve-log", daemon=True).start()
-        deadline = time.monotonic() + startup_timeout
-        while not ready.wait(timeout=0.1):
-            if time.monotonic() > deadline:
+        try:
+            deadline = time.monotonic() + startup_timeout
+            while not ready.wait(timeout=0.1):
+                if time.monotonic() > deadline:
+                    raise NeedleError(f"needle serve did not start within {startup_timeout:.0f} s"
+                                      + _tail(log, " (last output: ", ")"))
+            if not found:
+                process.wait(timeout=10)
+                # The server's own message ("No index at ...", an embedder mismatch, ...) says what to change.
+                raise NeedleError("needle serve failed to start" + _tail(log, ": ", ""))
+        except BaseException:
+            # A timeout, a failed start, or an interrupt (Ctrl-C, a notebook's "interrupt kernel"): never
+            # leave the server running, holding the index lock.
+            if process.poll() is None:
                 process.kill()
-                raise NeedleError(f"needle serve did not start within {startup_timeout:.0f} s"
-                                  + _tail(log, " (last output: ", ")"))
-        if not found:
-            process.wait(timeout=10)
-            # The server's own message ("No index at ...", an embedder mismatch, ...) says what to change.
-            raise NeedleError("needle serve failed to start" + _tail(log, ": ", ""))
+                process.wait()
+            raise
         return cls(process, found[0], log)
 
     def stop(self, timeout: float = 15.0) -> None:
