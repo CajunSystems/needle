@@ -26,6 +26,14 @@
     <dependency>
       <groupId>org.apache.tika</groupId>
       <artifactId>tika-parsers-standard-package</artifactId>
+      <exclusions>
+        <!-- RAR support, under the UnRAR licence (it forbids building a RAR compressor from the code). Needle
+             never parses RAR files, nor archives' contents, so it is left out rather than redistributed. -->
+        <exclusion>
+          <groupId>com.github.junrar</groupId>
+          <artifactId>junrar</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
   </dependencies>
 </project>

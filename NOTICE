@@ -1,0 +1,13 @@
+Needle
+Copyright 2026 The Needle Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The command-line jar (needle.jar) bundles third-party libraries under their own licenses. Inside the jar,
+META-INF/THIRD-PARTY.txt lists each with its license, META-INF/NOTICE merges their notices, and this file
+is META-INF/NEEDLE-NOTICE. Where a library offers a choice of licenses, it is redistributed under the one
+that is not GPL or LGPL: juniversalchardet under the Mozilla Public License 1.1, JHighlight under the
+CDDL 1.0.
+
+Embedding and reranking models are not part of Needle: needle-onnx downloads them on first use, and they
+keep their own licenses (BAAI/bge-small-en-v1.5: MIT; cross-encoder/ms-marco-MiniLM-L6-v2: Apache 2.0).
