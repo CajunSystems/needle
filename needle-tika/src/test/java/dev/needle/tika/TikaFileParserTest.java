@@ -154,6 +154,19 @@ class TikaFileParserTest {
     // ---- failures are skips with a reason, not exceptions that stop indexing ----
 
     @Test
+    void aRarArchiveIsSkippedNotFatalThoughRarSupportIsLeftOut(@TempDir Path dir) throws Exception {
+        // junrar is excluded from the build (its licence), so Tika has no working RAR parser. A file that is
+        // really a RAR archive behind an extension Needle reads must be one unreadable file, not end the run.
+        Path file = dir.resolve("report.pdf");
+        byte[] rar = {'R', 'a', 'r', '!', 0x1A, 0x07, 0x00, (byte) 0xCF, (byte) 0x90, 0x73, 0x00, 0x00, 0x0D, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        Files.write(file, rar);
+        FileParser.UnreadableFileException e =
+                assertThrows(FileParser.UnreadableFileException.class, () -> PARSER.parse(file));
+        assertTrue(e.getMessage() != null && !e.getMessage().isBlank(), "says why");
+    }
+
+    @Test
     void aCorruptFileIsUnreadable(@TempDir Path dir) throws Exception {
         // A PDF header, so Tika routes it to the PDF parser, followed by garbage. (A .pdf that is really
         // plain text is detected as text and read, which is the right outcome.)

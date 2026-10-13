@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Python client for Needle, hybrid (BM25 + vector) search: talks to `needle serve`, or starts one for you."
 readme = "README.md"
 requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = ["httpx>=0.25,<1"]
 classifiers = [
     "Programming Language :: Python :: 3",

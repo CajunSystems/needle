@@ -109,6 +109,9 @@ Optional capabilities with heavy or networked dependencies live in their own mod
 - Commit messages and PR descriptions explain the reasoning and the measured result; review fixes go in
   a follow-up commit on the same PR, with a reply on each review comment.
 - Never commit user documents or anything derived from them; test fixtures are generated or synthetic.
+- Apache-2.0 (`LICENSE`, `NOTICE`). A new dependency's license must be compatible; the CLI build lists the
+  bundled ones in `META-INF/THIRD-PARTY.txt` and fails on a forbidden one (`excludedLicenses` in
+  `needle-cli/pom.xml`). junrar (UnRAR license) is excluded in `needle-tika`.
 
 ## CI
 

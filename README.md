@@ -607,3 +607,10 @@ over stdio; optional) · `needle-server` (JSON over HTTP, JDK server; optional) 
   interruption keeps running on a daemon thread after its timeout.
 - `needle-onnx` pins ONNX Runtime 1.23.0, the last release with Intel macOS (`osx-x64`) native
   libraries. CI also runs the current release on Linux, so the pin stays a packaging choice.
+
+## License
+
+Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). The CLI jar bundles third-party libraries
+under their own (compatible) licenses; `META-INF/THIRD-PARTY.txt` in the jar lists them, and the build fails
+if a forbidden one appears. The embedding and reranking models are downloaded on first use, not distributed
+with Needle, and keep their own licenses (bge-small-en-v1.5: MIT; ms-marco-MiniLM-L6-v2: Apache 2.0).
